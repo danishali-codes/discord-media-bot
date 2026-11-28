@@ -3,7 +3,7 @@ import type { AppContext } from './context';
 import { JellyfinClient, jellyfinConfigured } from './jellyfin';
 import { classifyActivity, mediaUsernames, type ActivityHit } from './library';
 import { collectNew } from './new-media';
-import { newEmbed } from './present';
+import { renderNew } from './present';
 import { DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron } from './schedule';
 import { matchTautulliUser, TautulliClient, tautulliConfigured } from './tautulli';
 
@@ -44,9 +44,11 @@ async function runOnce(
 ): Promise<void> {
   const due = isScheduleDue(slot, now, DUBAI, ctx.db.getStamp(name));
   if (!due.due) return;
-  ctx.db.setStamp(name, due.key);
+  const weekly = name === WEEKLY;
+  if (!weekly) ctx.db.setStamp(name, due.key);
   try {
     await work();
+    if (weekly) ctx.db.setStamp(name, due.key);
   } catch (error) {
     console.error(`${name} failed`, error);
   }
@@ -56,12 +58,9 @@ async function postNewThisWeek(ctx: AppContext): Promise<void> {
   if (!ctx.env.ANNOUNCE_CHANNEL_ID) return;
   const channel = await ctx.client.channels.fetch(ctx.env.ANNOUNCE_CHANNEL_ID);
   if (!channel?.isSendable()) return;
-  const items = await collectNew(ctx.env, ctx.seerr, 7);
-  if (items.length === 0) return;
-  await channel.send({
-    content: 'New this week',
-    embeds: items.slice(0, 8).map(newEmbed),
-  });
+  const report = await collectNew(ctx.env, ctx.seerr, 7);
+  if (report.entries.length === 0) return;
+  await channel.send(renderNew('New this week', report));
 }
 
 async function postInactive(ctx: AppContext): Promise<void> {

@@ -1,12 +1,14 @@
 export type RawNewItem = {
   kind: 'movie' | 'series' | 'episode';
   title: string;
+  id?: string;
   seriesTitle?: string;
   seriesKey?: string;
   year?: number;
   overview?: string;
   createdAt?: string;
   tmdbId?: number;
+  season?: number;
 };
 
 export type GroupedNew = {
@@ -17,7 +19,14 @@ export type GroupedNew = {
   createdAt?: string;
   tmdbId?: number;
   episodeCount: number;
+  seasonMin?: number;
+  seasonMax?: number;
 };
+
+export type NewTotals = { movies: number; shows: number; episodes: number };
+
+/** Discord allows 10 embeds per message. Remaining titles go in the message text. */
+export const NEW_EMBED_CAP = 8;
 
 export type UpcomingEpisode = {
   show: string;
@@ -33,10 +42,15 @@ export type ActivityHit = { matched: boolean; at?: Date };
 
 export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
   const shows = new Map<string, GroupedNew>();
+  const seriesSeen = new Set<string>();
+  const episodeIds = new Map<string, Set<string>>();
   const movies: GroupedNew[] = [];
+  const movieIds = new Set<string>();
 
   for (const item of items) {
     if (item.kind === 'movie') {
+      if (item.id && movieIds.has(item.id)) continue;
+      if (item.id) movieIds.add(item.id);
       movies.push({
         kind: 'movie',
         title: item.title,
@@ -56,12 +70,21 @@ export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
       title: item.seriesTitle || item.title,
       episodeCount: 0,
     };
-    if (item.kind === 'episode') current.episodeCount += 1;
-    if (item.seriesTitle) current.title = item.seriesTitle;
-    else if (!current.title) current.title = item.title;
-    current.year = current.year ?? item.year;
-    current.overview = current.overview ?? item.overview;
-    current.tmdbId = current.tmdbId ?? item.tmdbId;
+
+    if (item.kind === 'series') {
+      seriesSeen.add(key);
+      if (item.title) current.title = item.title;
+      if (item.year !== undefined) current.year = item.year;
+      if (item.tmdbId !== undefined) current.tmdbId = item.tmdbId;
+      if (item.overview) current.overview = item.overview;
+    } else if (countEpisode(key, item, current, episodeIds)) {
+      if (!seriesSeen.has(key)) {
+        if (item.seriesTitle) current.title = item.seriesTitle;
+        current.overview = current.overview ?? item.overview;
+      }
+      current.tmdbId = current.tmdbId ?? item.tmdbId;
+    }
+
     if (isNewer(item.createdAt, current.createdAt)) current.createdAt = item.createdAt;
     shows.set(key, current);
   }
@@ -69,11 +92,22 @@ export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
   return [...movies, ...shows.values()].sort((left, right) => timeOf(right.createdAt) - timeOf(left.createdAt));
 }
 
+export function newTotals(groups: GroupedNew[]): NewTotals {
+  const totals: NewTotals = { movies: 0, shows: 0, episodes: 0 };
+  for (const group of groups) {
+    if (group.kind === 'movie') totals.movies += 1;
+    else totals.shows += 1;
+    totals.episodes += group.episodeCount;
+  }
+  return totals;
+}
+
 export function newItemDetail(group: GroupedNew): string {
   if (group.kind === 'movie') return 'Movie';
-  if (group.episodeCount === 1) return '1 new episode';
-  if (group.episodeCount > 1) return `${group.episodeCount} new episodes`;
-  return 'Show';
+  const count =
+    group.episodeCount === 1 ? '1 new episode' : group.episodeCount > 1 ? `${group.episodeCount} new episodes` : 'Show';
+  const seasons = seasonLabel(group.seasonMin, group.seasonMax);
+  return seasons ? `${seasons} · ${count}` : count;
 }
 
 export function filterUpcoming(
@@ -116,6 +150,32 @@ export function classifyActivity(
   if (times.length === 0) return 'inactive';
   const age = now.getTime() - Math.max(...times);
   return age >= days * 24 * 60 * 60 * 1000 ? 'inactive' : 'active';
+}
+
+function countEpisode(
+  key: string,
+  item: RawNewItem,
+  current: GroupedNew,
+  episodeIds: Map<string, Set<string>>,
+): boolean {
+  if (item.id) {
+    const seen = episodeIds.get(key) ?? new Set<string>();
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    episodeIds.set(key, seen);
+  }
+  current.episodeCount += 1;
+  if (item.season !== undefined) {
+    current.seasonMin = current.seasonMin === undefined ? item.season : Math.min(current.seasonMin, item.season);
+    current.seasonMax = current.seasonMax === undefined ? item.season : Math.max(current.seasonMax, item.season);
+  }
+  return true;
+}
+
+function seasonLabel(min?: number, max?: number): string | undefined {
+  if (min === undefined) return undefined;
+  if (max === undefined || max === min) return `S${min}`;
+  return `S${min}-S${max}`;
 }
 
 function normalize(value: string | undefined): string {

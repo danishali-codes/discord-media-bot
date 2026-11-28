@@ -1,47 +1,62 @@
 import type { Env } from './env';
 import { JellyfinClient, jellyfinConfigured } from './jellyfin';
-import { groupNewItems, type GroupedNew } from './library';
+import { NEW_EMBED_CAP, groupNewItems, newTotals, type GroupedNew, type NewTotals } from './library';
 import type { SeerrClient } from './seerr';
 
 export type NewEntry = GroupedNew & { posterPath?: string };
 
-const DETAIL_CAP = 8;
+export type NewReport = {
+  entries: NewEntry[];
+  totals: NewTotals;
+};
 
-export async function collectNew(env: Env, seerr: SeerrClient, days: number): Promise<NewEntry[]> {
+export async function collectNew(
+  env: Env,
+  seerr: SeerrClient,
+  days: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<NewReport> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   if (jellyfinConfigured(env)) {
-    const items = await new JellyfinClient(env.JELLYFIN_URL, env.JELLYFIN_API_KEY).recent(since);
-    return attachPosters(seerr, groupNewItems(items).slice(0, DETAIL_CAP));
+    const items = await new JellyfinClient(env.JELLYFIN_URL, env.JELLYFIN_API_KEY, fetchImpl).recent(since);
+    const grouped = groupNewItems(items);
+    return { totals: newTotals(grouped), entries: await attachPosters(seerr, grouped, 'poster') };
   }
 
+  // shortcut: without Jellyfin, Seerr still returns one page of 40
   const media = await seerr.listAvailableMedia(40);
-  const recent = media.filter((item) => {
-    if (!item.addedAt) return false;
+  const grouped = media.flatMap((item) => {
+    if (!item.addedAt) return [];
     const time = new Date(item.addedAt).getTime();
-    return !Number.isNaN(time) && time >= since.getTime();
+    if (Number.isNaN(time) || time < since.getTime()) return [];
+    return [
+      {
+        kind: item.mediaType === 'movie' ? ('movie' as const) : ('show' as const),
+        title: item.mediaType === 'movie' ? `Movie ${item.tmdbId}` : `Show ${item.tmdbId}`,
+        tmdbId: item.tmdbId,
+        createdAt: item.addedAt,
+        episodeCount: 0,
+      },
+    ];
   });
-  return attachPosters(
-    seerr,
-    recent.slice(0, DETAIL_CAP).map((item) => ({
-      kind: item.mediaType === 'movie' ? 'movie' : 'show',
-      title: item.mediaType === 'movie' ? `Movie ${item.tmdbId}` : `Show ${item.tmdbId}`,
-      tmdbId: item.tmdbId,
-      createdAt: item.addedAt,
-      episodeCount: 0,
-    })),
-  );
+  return { totals: newTotals(grouped), entries: await attachPosters(seerr, grouped, 'details') };
 }
 
-async function attachPosters(seerr: SeerrClient, groups: GroupedNew[]): Promise<NewEntry[]> {
-  const out: NewEntry[] = [];
-  for (const group of groups) {
+async function attachPosters(seerr: SeerrClient, groups: GroupedNew[], mode: 'poster' | 'details'): Promise<NewEntry[]> {
+  const limit = mode === 'poster' ? NEW_EMBED_CAP : groups.length;
+  const head: NewEntry[] = [];
+  for (const group of groups.slice(0, limit)) {
     if (!group.tmdbId) {
-      out.push(group);
+      head.push(group);
       continue;
     }
     try {
       const details = group.kind === 'movie' ? await seerr.getMovie(group.tmdbId) : await seerr.getTv(group.tmdbId);
-      out.push({
+      if (mode === 'poster') {
+        head.push(details.posterPath ? { ...group, posterPath: details.posterPath } : group);
+        continue;
+      }
+      head.push({
         ...group,
         title: details.title || group.title,
         year: group.year ?? details.year,
@@ -49,8 +64,8 @@ async function attachPosters(seerr: SeerrClient, groups: GroupedNew[]): Promise<
         overview: group.overview ?? undefined,
       });
     } catch {
-      out.push(group);
+      head.push(group);
     }
   }
-  return out;
+  return [...head, ...groups.slice(limit)];
 }

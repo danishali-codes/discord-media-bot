@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { libraryLabel } from './check-format';
 import { clip } from './http';
-import { newItemDetail, type GroupedNew } from './library';
+import { NEW_EMBED_CAP, newItemDetail, type GroupedNew, type NewTotals } from './library';
 import { posterUrl, type SearchHit } from './seerr';
 
 const BLURPLE = 0x5865f2;
@@ -45,11 +45,36 @@ export function resultEmbed(hit: SearchHit): EmbedBuilder {
 export function newEmbed(entry: GroupedNew & { posterPath?: string }): EmbedBuilder {
   const embed = new EmbedBuilder()
     .setColor(BLURPLE)
-    .setTitle(clip(`${entry.title}${entry.year ? ` (${entry.year})` : ''}`, 250))
+    .setTitle(clip(titleWithYear(entry.title, entry.year), 250))
     .setDescription(`${entry.overview ? `${clip(entry.overview, 200)}\n\n` : ''}${newItemDetail(entry)}`);
   const poster = posterUrl(entry.posterPath, 'w342');
   if (poster) embed.setThumbnail(poster);
   return embed;
+}
+
+export function renderNew(
+  lead: string,
+  report: { entries: Array<GroupedNew & { posterPath?: string }>; totals: NewTotals },
+): { content: string; embeds: EmbedBuilder[] } {
+  const shown = report.entries.slice(0, NEW_EMBED_CAP);
+  const rest = report.entries.slice(NEW_EMBED_CAP);
+  const lines = [lead, formatTotals(report.totals)];
+  if (rest.length > 0) lines.push(clip(`+${rest.length} more: ${rest.map((entry) => entry.title).join(', ')}`, 1500));
+  return { content: lines.join('\n'), embeds: shown.map(newEmbed) };
+}
+
+function titleWithYear(title: string, year?: number): string {
+  if (!year) return title;
+  if (title.endsWith(`(${year})`)) return title;
+  return `${title} (${year})`;
+}
+
+function formatTotals(totals: NewTotals): string {
+  return `${plural(totals.movies, 'movie')} · ${plural(totals.shows, 'show')} · ${plural(totals.episodes, 'episode')}`;
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
 export function requestButtons(requestId: number): ActionRowBuilder<ButtonBuilder> {
