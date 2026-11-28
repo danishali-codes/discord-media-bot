@@ -20,6 +20,21 @@ export type LinkRequestResult = 'pending' | 'discord-pending' | 'seerr-linked' |
 
 export type ApprovePendingResult = { status: 'approved'; link: PendingLink } | { status: 'missing' } | { status: 'seerr-taken' };
 
+export type BotChannelRecord = { name: string; channelId: string | null };
+
+export type SetBotChannelResult =
+  | { status: 'set'; name: string; channelId: string; replaced?: string }
+  | { status: 'unchanged'; name: string; channelId: string }
+  | { status: 'unknown' }
+  | { status: 'conflict'; owner: string };
+
+export type RemoveBotChannelResult =
+  | { status: 'removed'; name: string }
+  | { status: 'already'; name: string }
+  | { status: 'unknown' };
+
+type BotChannelRow = { name: string; channel_id: string | null };
+
 type LinkRow = {
   discord_id: string;
   seerr_user_id: number;
@@ -67,6 +82,10 @@ export class LinkStore {
         channel_id TEXT NOT NULL,
         thread TEXT NOT NULL,
         PRIMARY KEY (bot, channel_id)
+      );
+      CREATE TABLE IF NOT EXISTS bot_channels (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        channel_id TEXT UNIQUE
       )
     `);
   }
@@ -214,6 +233,69 @@ export class LinkStore {
     this.db.prepare('DELETE FROM bot_threads WHERE bot = ?').run(bot);
   }
 
+  // BOT_CHANNELS is only the first fill. After any row exists, the table is the channel map.
+  seedBotChannels(seed: readonly { name: string; channelId: string }[], extraNames: readonly string[] = []): void {
+    const count = this.db.prepare('SELECT COUNT(*) AS n FROM bot_channels').get() as { n: number };
+    const insert = this.db.prepare('INSERT INTO bot_channels (name, channel_id) VALUES (?, ?)');
+    this.db.transaction(() => {
+      if (Number(count.n) === 0) {
+        for (const bot of seed) insert.run(bot.name, bot.channelId);
+      }
+      for (const name of extraNames) {
+        const trimmed = name.trim();
+        if (!trimmed || this.botByName(trimmed)) continue;
+        insert.run(trimmed, null);
+      }
+    })();
+  }
+
+  listBotChannels(): BotChannelRecord[] {
+    const rows = this.db.prepare('SELECT name, channel_id FROM bot_channels ORDER BY name').all() as BotChannelRow[];
+    return rows.map(mapBotChannel);
+  }
+
+  botByName(name: string): BotChannelRecord | undefined {
+    const trimmed = name.trim();
+    if (!trimmed) return undefined;
+    const row = this.db.prepare('SELECT name, channel_id FROM bot_channels WHERE name = ?').get(trimmed) as BotChannelRow | undefined;
+    return row ? mapBotChannel(row) : undefined;
+  }
+
+  botByChannel(channelId: string): BotChannelRecord | undefined {
+    const row = this.db.prepare('SELECT name, channel_id FROM bot_channels WHERE channel_id = ?').get(channelId) as
+      | BotChannelRow
+      | undefined;
+    return row ? mapBotChannel(row) : undefined;
+  }
+
+  setBotChannel(name: string, channelId: string, replace: boolean, allowedNames: readonly string[]): SetBotChannelResult {
+    const trimmed = name.trim();
+    const existing = trimmed ? this.botByName(trimmed) : undefined;
+    const allowed = allowedNames.find((item) => item.trim().toLowerCase() === trimmed.toLowerCase())?.trim();
+    if (!existing && !allowed) return { status: 'unknown' };
+    const canonical = existing?.name ?? allowed!;
+    if (existing?.channelId === channelId) return { status: 'unchanged', name: canonical, channelId };
+    const owner = this.botByChannel(channelId);
+    const replaced = owner && owner.name.toLowerCase() !== canonical.toLowerCase() ? owner.name : undefined;
+    if (replaced && !replace) return { status: 'conflict', owner: replaced };
+    const update = this.db.prepare('UPDATE bot_channels SET channel_id = ? WHERE name = ?');
+    const insert = this.db.prepare('INSERT INTO bot_channels (name, channel_id) VALUES (?, ?)');
+    this.db.transaction(() => {
+      if (replaced) update.run(null, replaced);
+      if (existing) update.run(channelId, existing.name);
+      else insert.run(canonical, channelId);
+    })();
+    return replaced ? { status: 'set', name: canonical, channelId, replaced } : { status: 'set', name: canonical, channelId };
+  }
+
+  removeBotChannel(name: string): RemoveBotChannelResult {
+    const existing = this.botByName(name);
+    if (!existing) return { status: 'unknown' };
+    if (!existing.channelId) return { status: 'already', name: existing.name };
+    this.db.prepare('UPDATE bot_channels SET channel_id = NULL WHERE name = ?').run(existing.name);
+    return { status: 'removed', name: existing.name };
+  }
+
   unlink(discordId: string): boolean {
     const result = this.db.prepare('DELETE FROM account_links WHERE discord_id = ?').run(discordId);
     return result.changes > 0;
@@ -246,6 +328,10 @@ function mapPending(row: PendingRow | undefined): PendingLink | undefined {
     jellyfinUsername: row.jellyfin_username,
     plexUsername: row.plex_username,
   };
+}
+
+function mapBotChannel(row: BotChannelRow): BotChannelRecord {
+  return { name: row.name, channelId: row.channel_id };
 }
 
 function mapRow(row: LinkRow | undefined): LinkRecord | undefined {

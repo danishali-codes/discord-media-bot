@@ -31,6 +31,7 @@ Re-register slash commands after this update (`node dist/register.js`, or the Do
 | `/purge count\|days [user] [include_pinned]` | Admin with Manage Messages | Deletes the last `count` messages (up to 1000) or everything from the last `days` days (up to 30) in the current channel. Optional filter by member; pinned messages are kept unless `include_pinned` is set. Shows how many will go and asks for a confirm button. Messages older than 14 days are deleted one at a time because Discord cannot bulk-delete them. The bot needs Manage Messages and Read Message History in that channel. Works in every channel. |
 | `/ask bot message` | Admin, admin channel or that bot's channel | Sends a message to a MausBot through n8n. In that bot's channel the reply is public and continues the stored thread. In the admin channel the reply is ephemeral and starts a new thread. |
 | `/ask-reset bot` | Admin, admin channel or that bot's channel | Forgets that bot's stored thread. `!new` in the bot's channel does the same for that channel. |
+| `/bots` | Admin, admin channel | Lists each MausBot and its channel, assigns one to a text channel, or unassigns it. `replace:true` takes a channel another bot already has. |
 
 Member commands reply ephemerally (only you see them), except the admin cards from `/pending` and the public announcement. `/request` has to be used in the requests channel. Discord does not offer guild commands inside a DM, so registration stays guild-scoped.
 
@@ -40,7 +41,7 @@ When someone joins, the bot DMs them to run `/link-account`, and mentions `/help
 
 Admin means Manage Server, or the optional `ADMIN_ROLE_ID`. Administrator counts because it includes Manage Server.
 
-`/announce`, `/pending`, `/nowplaying`, `/disk`, `/restart`, `/unlink`, `/ask`, and `/ask-reset` are registered with Manage Server, so members without that permission do not see them. They only run in `ADMIN_CHANNEL_ID`, including a thread under that channel. Anywhere else the bot replies ephemerally and points at that channel. `/ask` and `/ask-reset` also run in a channel listed in `BOT_CHANNELS`, and they stay admin-only there. `/purge` is separate: it needs Manage Messages and still works in every channel. `/help` lists the admin commands only for an admin in the admin channel. If `ADMIN_CHANNEL_ID` is missing at runtime, the bot logs a warning and keeps the admin check only.
+`/announce`, `/pending`, `/nowplaying`, `/disk`, `/restart`, `/unlink`, `/bots`, `/ask`, and `/ask-reset` are registered with Manage Server, so members without that permission do not see them. They only run in `ADMIN_CHANNEL_ID`, including a thread under that channel. Anywhere else the bot replies ephemerally and points at that channel. `/ask` and `/ask-reset` also run in a channel currently assigned to a MausBot, and they stay admin-only there. `/bots` does not. `/purge` is separate: it needs Manage Messages and still works in every channel. `/help` lists the admin commands only for an admin in the admin channel. If `ADMIN_CHANNEL_ID` is missing at runtime, the bot logs a warning and keeps the admin check only.
 
 Discord administrators can still open these commands in other channels, because Administrator bypasses command permissions. The bot refuses them there. Optional: in Server Settings → Integrations, open this bot and limit the admin commands to the admin channel. That hides them in the picker. It does not replace the check above.
 
@@ -50,7 +51,7 @@ Re-run `node dist/register.js` (or the Docker register command in Deploy) after 
 
 1. Create an application at <https://discord.com/developers/applications>.
 2. Bot tab: reset the token. That value is `DISCORD_TOKEN`.
-3. Enable the privileged **Server Members Intent**. The bot asks Discord for the Guilds and Guild Members intents. Without Server Members Intent the process will not stay connected, and join DMs will not fire. Message Content is off unless `BOT_CHANNELS` is set. If you set that, also enable the privileged **Message Content Intent** before restarting the bot. The process asks for Guild Messages and Message Content only in that case, and Discord disconnects it if the portal toggle is still off.
+3. Enable the privileged **Server Members Intent** and **Message Content Intent**. The bot asks Discord for Guilds, Guild Members, Guild Messages, and Message Content on every start, because `/bots` can add a MausBot channel while it is running. Without Server Members Intent the process will not stay connected, and join DMs will not fire. Discord also disconnects it if Message Content is still off in the portal.
 4. OAuth2 URL Generator: scopes `bot` and `applications.commands`. Bot permissions: View Channels, Send Messages, Embed Links. Add Reactions is used for the ⛔ mark on non-admin messages in a MausBot channel. Invite it into the server.
 5. Copy the application id into `DISCORD_CLIENT_ID`. Enable Discord developer mode, then copy the server id (`DISCORD_GUILD_ID`), the admin channel id (`ADMIN_CHANNEL_ID`), and the requests channel id (`REQUESTS_CHANNEL_ID`).
 6. Optional: copy a role id into `ADMIN_ROLE_ID`. Approve and Deny otherwise require Manage Server. A member with Administrator can press them too, because that permission includes Manage Server.
@@ -93,11 +94,12 @@ Copy `.env.example` to `.env`. Values stay out of git.
 | `INACTIVE_DAYS` | Optional. Default 60. Linked members with no Tautulli or Jellyfin activity in that many days are listed in the admin channel. |
 | `N8N_BOTS_WEBHOOK_URL` | Optional. n8n webhook for MausBot chat. If blank, `/ask` and the bot channels do nothing. |
 | `N8N_BOTS_SECRET` | Optional. Sent as the raw `Authorization` header to that webhook. No `Bearer` prefix unless you put the same prefix in n8n. |
-| `BOT_CHANNELS` | Optional. `hestia:123456789012345678,iris:234567890123456789`. Bot name, colon, Discord channel id. The first mapping wins if a name or channel is repeated. |
+| `BOT_CHANNELS` | Optional. Initial seed only, and only while `bot_channels` is empty: `hestia:123456789012345678,iris:234567890123456789`. Bot name, colon, Discord channel id. The first mapping wins if a name or channel is repeated. After that, `/bots` and the database are the channel map. Editing this later does not move a bot. |
+| `BOT_NAMES` | Optional. Comma-separated MausBot names n8n already has, such as `Juno,Chronos,Hephi`. `/bots set` can assign these even when they were not in the seed. Any other new name is refused. This bot cannot ask n8n for the catalog. |
 
 Every new variable is optional. Leave it blank and that feature says it is not configured, or stays quiet. The original variables are still required.
 
-The SQLite file is `data/bot.sqlite` (mounted at `/app/data` in Docker). Deleting it drops every account link and the weekly job stamps.
+The SQLite file is `data/bot.sqlite` (mounted at `/app/data` in Docker). Deleting it drops every account link, the weekly job stamps, MausBot threads, and bot-to-channel assignments. The next start seeds channels from `BOT_CHANNELS` again.
 
 ## Seerr webhook
 
@@ -220,9 +222,9 @@ n8n holds every MausBot bot id and `bak_` key. This bot never sees them. It only
 
 OpenMausBot's Bot API listens on `127.0.0.1:8800`. The n8n container has to be able to reach that address. This Discord bot does not connect to it.
 
-In a channel listed in `BOT_CHANNELS`, an admin message that is not from a bot is forwarded. Other people's messages are ignored, and the bot reacts with ⛔ when it can. `!new` in that channel clears the stored thread instead of sending it. Admins are Manage Server or `ADMIN_ROLE_ID`, the same check as the other admin commands.
+In a channel assigned to a MausBot, an admin message that is not from a bot is forwarded. The assignment is a row in `bot_channels` in `data/bot.sqlite`. `BOT_CHANNELS` fills that table only when it is empty; `BOT_NAMES` adds names that have no channel yet. After that, `/bots` is how a channel changes, and the relay reads the database, so a restart is not required. Assigning, moving, or unassigning a bot clears that bot's stored threads. Taking a channel with `replace:true` also clears the bot that had it. Other people's messages are ignored, and the bot reacts with ⛔ when it can. `!new` in that channel clears the stored thread instead of sending it. Admins are Manage Server or `ADMIN_ROLE_ID`, the same check as the other admin commands.
 
-There is one stored thread per bot and channel, in `data/bot.sqlite`. `/ask` and `/ask-reset` run in the admin channel and in a channel listed in `BOT_CHANNELS`. `/ask` continues the stored thread only inside that bot's channel. In the admin channel it sends `thread: null` and does not save the thread n8n returns. `/ask-reset` deletes every stored thread for that bot. Each person can send one message every 6 seconds. Bot-name suggestions are empty unless the person is an admin in one of those channels.
+There is one stored thread per bot and channel, in `data/bot.sqlite`. `/ask` and `/ask-reset` run in the admin channel and in a channel currently assigned to a MausBot. `/ask` continues the stored thread only inside that bot's channel. In the admin channel it sends `thread: null` and does not save the thread n8n returns. `/ask-reset` deletes every stored thread for that bot. Each person can send one message every 6 seconds. Bot-name suggestions are empty unless the person is an admin in one of those channels. `/bots` suggestions are empty for anyone who is not an admin in the admin channel. A name can be assigned only when it is already in the database or in `BOT_NAMES`.
 
 The bot shows a typing indicator while it waits. The webhook call times out after 70 seconds. If n8n says the bot is still working, this bot polls every 10 seconds for up to 5 minutes, then says to check MausBot.
 
