@@ -8,8 +8,9 @@ import {
   PermissionFlagsBits,
   type AutocompleteInteraction,
   type ChatInputCommandInteraction,
+  type Message,
 } from 'discord.js';
-import { botForChannel, botsCommand, autocompleteBots } from '../src/bot-chat';
+import { botForChannel, botsCommand, autocompleteBots, registerBotChat } from '../src/bot-chat';
 import { slashCommandBody } from '../src/commands';
 import type { AppContext } from '../src/context';
 import { LinkStore } from '../src/db';
@@ -306,6 +307,64 @@ describe('/bots command', () => {
     }
   });
 });
+
+describe('queued bot chat', () => {
+  it('drops a message that was queued before the bot was unassigned', async () => {
+    const { store, cleanup } = openStore();
+    const original = globalThis.fetch;
+    try {
+      store.seedBotChannels([{ name: 'lanebot', channelId: '55555' }], []);
+      const ctx = app(store, { N8N_BOTS_WEBHOOK_URL: 'http://n8n.test/hook', DISCORD_GUILD_ID: 'guild' });
+      let calls = 0;
+      let releaseFirst: (value: { ok: boolean; text: () => Promise<string> }) => void = () => undefined;
+      const started = new Promise<void>((resolve) => {
+        globalThis.fetch = (async () => {
+          calls += 1;
+          if (calls === 1) {
+            resolve();
+            return new Promise((resolveResponse) => {
+              releaseFirst = resolveResponse;
+            });
+          }
+          return { ok: true, text: async () => JSON.stringify({ reply: 'late', thread: 'revived' }) };
+        }) as typeof fetch;
+      });
+      const handled: Array<(message: Message) => Promise<void>> = [];
+      registerBotChat({ on: (_event: string, fn: (message: Message) => Promise<void>) => handled.push(fn) } as AppContext['client'], ctx);
+      const handle = handled[0];
+      const secondReplies: string[] = [];
+      const done1 = handle(chatMessage('55555', 'user-a', 'hello', []));
+      await started;
+      const done2 = handle(chatMessage('55555', 'user-b', 'still there?', secondReplies));
+      const removed: Reply[] = [];
+      await botsCommand(command({ channelId: ADMIN, admin: true, sub: 'remove', bot: 'lanebot', replies: removed }), ctx);
+      releaseFirst({ ok: true, text: async () => JSON.stringify({ reply: 'first', thread: 't-new' }) });
+      await done1;
+      await done2;
+      assert.equal(calls, 1);
+      assert.deepEqual(secondReplies, []);
+      assert.equal(store.getBotThread('lanebot', '55555'), undefined);
+    } finally {
+      globalThis.fetch = original;
+      cleanup();
+    }
+  });
+});
+
+function chatMessage(channelId: string, userId: string, content: string, replies: string[]): Message {
+  return {
+    author: { bot: false, id: userId, username: userId },
+    guildId: 'guild',
+    channelId,
+    content,
+    member: { permissions: { has: () => true } },
+    channel: { sendTyping: async () => undefined, isSendable: () => true, send: async () => undefined },
+    reply: async (text: string) => {
+      replies.push(text);
+    },
+    react: async () => undefined,
+  } as unknown as Message;
+}
 
 describe('/bots registration', () => {
   it('is an admin command and the channel option is a text channel', () => {

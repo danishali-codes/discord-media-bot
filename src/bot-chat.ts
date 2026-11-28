@@ -32,11 +32,11 @@ const lanes = new Map<string, Promise<void>>();
 const chatGeneration = new Map<string, number>();
 
 export function registerBotChat(client: AppContext['client'], ctx: AppContext): void {
-  client.on('messageCreate', (message) => {
+  client.on('messageCreate', (message) =>
     onChannelMessage(message, ctx).catch((error) => {
       console.error('bot chat failed', error instanceof Error ? error.message : error);
-    });
-  });
+    }),
+  );
 }
 
 export async function autocompleteBots(interaction: AutocompleteInteraction, ctx: AppContext): Promise<void> {
@@ -153,7 +153,7 @@ export async function askBot(interaction: ChatInputCommandInteraction, ctx: AppC
   if (inHome) await interaction.deferReply();
   else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const run = () =>
+  const run = (generation: number) =>
     deliver(ctx, {
       bot,
       message,
@@ -161,7 +161,9 @@ export async function askBot(interaction: ChatInputCommandInteraction, ctx: AppC
       userId: interaction.user.id,
       username: interaction.user.username,
       continueThread: inHome,
+      generation,
       typing: () => (inHome ? typing(interaction.channel) : Promise.resolve()),
+      onStale: () => interaction.editReply('That chat was cleared.'),
       send: async (text) => {
         const parts = splitDiscordMessage(text);
         if (parts.length === 0) return;
@@ -171,8 +173,8 @@ export async function askBot(interaction: ChatInputCommandInteraction, ctx: AppC
         }
       },
     });
-  if (inHome) await enqueue(`${bot.name}:${bot.channelId}`, run);
-  else await run();
+  if (inHome) await enqueue(`${bot.name}:${bot.channelId}`, bot.name, run);
+  else await run(chatGeneration.get(bot.name) ?? 0);
 }
 
 export async function resetBot(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
@@ -213,7 +215,7 @@ async function onChannelMessage(message: Message, ctx: AppContext): Promise<void
     await message.react('⏳').catch(() => undefined);
     return;
   }
-  await enqueue(`${bot.name}:${bot.channelId}`, () =>
+  await enqueue(`${bot.name}:${bot.channelId}`, bot.name, (generation) =>
     deliver(ctx, {
       bot,
       message: content,
@@ -221,6 +223,7 @@ async function onChannelMessage(message: Message, ctx: AppContext): Promise<void
       userId: message.author.id,
       username: message.author.username,
       continueThread: true,
+      generation,
       typing: () => typing(message.channel),
       send: async (text) => {
         const parts = splitDiscordMessage(text);
@@ -242,14 +245,19 @@ async function deliver(
     userId: string;
     username: string;
     continueThread: boolean;
+    generation: number;
     typing: () => Promise<void>;
+    onStale?: () => Promise<unknown>;
     send: (text: string) => Promise<void>;
   },
 ): Promise<void> {
+  if ((chatGeneration.get(input.bot.name) ?? 0) !== input.generation) {
+    await input.onStale?.().catch(() => undefined);
+    return;
+  }
   const url = ctx.env.N8N_BOTS_WEBHOOK_URL;
   if (!url) return;
   await reserveCooldown(input.userId);
-  const generation = chatGeneration.get(input.bot.name) ?? 0;
   let expected = input.continueThread ? (ctx.db.getBotThread(input.bot.name, input.channelId) ?? null) : null;
   try {
     await input.typing();
@@ -267,7 +275,7 @@ async function deliver(
       },
     });
     const turn = await waitForReply(ctx, input.bot.name, url, first, input.typing, (thread) => {
-      if (!input.continueThread || (chatGeneration.get(input.bot.name) ?? 0) !== generation) return;
+      if (!input.continueThread || (chatGeneration.get(input.bot.name) ?? 0) !== input.generation) return;
       expected = remember(ctx, input.bot.name, input.channelId, thread, expected);
     });
     await input.send(textFor(input.bot.name, turn));
@@ -324,9 +332,11 @@ function remember(ctx: AppContext, bot: string, channelId: string, thread: strin
   return thread;
 }
 
-function enqueue(key: string, job: () => Promise<void>): Promise<void> {
+function enqueue(key: string, bot: string, job: (generation: number) => Promise<void>): Promise<void> {
+  const generation = chatGeneration.get(bot) ?? 0;
+  const run = () => job(generation);
   const previous = lanes.get(key) ?? Promise.resolve();
-  const next = previous.then(job, job);
+  const next = previous.then(run, run);
   lanes.set(key, next.then(() => undefined, () => undefined));
   return next;
 }
