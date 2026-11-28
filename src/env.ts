@@ -41,6 +41,7 @@ const schema = z.object({
   N8N_BOTS_WEBHOOK_URL: z.url().optional(),
   N8N_BOTS_SECRET: z.string().trim().min(1).optional(),
   BOT_CHANNELS: z.string().trim().min(1).optional(),
+  BOT_NAMES: z.string().trim().min(1).optional(),
 });
 
 export type Env = z.infer<typeof schema>;
@@ -95,6 +96,7 @@ const OPTIONAL = [
   'N8N_BOTS_WEBHOOK_URL',
   'N8N_BOTS_SECRET',
   'BOT_CHANNELS',
+  'BOT_NAMES',
 ] as const;
 
 export function loadEnv(): Env {

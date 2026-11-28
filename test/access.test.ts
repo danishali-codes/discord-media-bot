@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PermissionFlagsBits, type AutocompleteInteraction, type ChatInputCommandInteraction } from 'discord.js';
 import { adminCommandChannelOk, inAdminSpace, requireAdminCommand } from '../src/access';
 import { handleAdminCommand, autocompleteRestart } from '../src/admin-commands';
+import { parseAllowlist } from '../src/allow';
 import { askBot, autocompleteBots, resetBot } from '../src/bot-chat';
+import { parseBotChannels } from '../src/bots';
 import { slashCommandBody } from '../src/commands';
 import type { AppContext } from '../src/context';
+import { LinkStore } from '../src/db';
 import { helpDescription } from '../src/member-commands';
 
 const ADMIN = '100';
@@ -26,6 +32,19 @@ function thread(parentId: string) {
 
 function ctx(env: Record<string, string | undefined>): AppContext {
   return { env } as AppContext;
+}
+
+function seeded(env: Record<string, string | undefined>): { ctx: AppContext; cleanup: () => void } {
+  const dir = mkdtempSync(path.join(tmpdir(), 'access-bots-'));
+  const db = new LinkStore(path.join(dir, 'bot.sqlite'));
+  db.seedBotChannels(parseBotChannels(env.BOT_CHANNELS), parseAllowlist(env.BOT_NAMES));
+  return {
+    ctx: { env, db } as unknown as AppContext,
+    cleanup: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 function actor(opts: {
@@ -145,23 +164,30 @@ describe('admin channel guard', () => {
   });
 
   it('lets /ask and /ask-reset run in a MausBot channel and refuses other channels', async () => {
-    const env = { ADMIN_CHANNEL_ID: ADMIN, ADMIN_ROLE_ID: ROLE, BOT_CHANNELS: `hestia:${BOT_HOME}` };
-    const outside: Reply[] = [];
-    await askBot(actor({ channelId: GENERAL, admin: true, replies: outside }), ctx(env));
-    assert.equal(outside[0]?.content, `Use that command in <#${ADMIN}>.`);
+    const { ctx: botCtx, cleanup } = seeded({
+      ADMIN_CHANNEL_ID: ADMIN,
+      ADMIN_ROLE_ID: ROLE,
+      BOT_CHANNELS: `hestia:${BOT_HOME}`,
+    });
+    try {
+      const outside: Reply[] = [];
+      await askBot(actor({ channelId: GENERAL, admin: true, replies: outside }), botCtx);
+      assert.equal(outside[0]?.content, `Use that command in <#${ADMIN}>.`);
 
-    const home: Reply[] = [];
-    await askBot(actor({ channelId: BOT_HOME, admin: true, replies: home }), ctx(env));
-    assert.equal(home[0]?.content, 'Bot chat is not configured.');
+      const home: Reply[] = [];
+      await askBot(actor({ channelId: BOT_HOME, admin: true, replies: home }), botCtx);
+      assert.equal(home[0]?.content, 'Bot chat is not configured.');
 
-    const resetReplies: Reply[] = [];
-    const resetCtx = { env, db: { clearBotThreads: () => undefined } } as unknown as AppContext;
-    await resetBot(actor({ channelId: BOT_HOME, admin: true, replies: resetReplies }), resetCtx);
-    assert.equal(resetReplies[0]?.content, 'New chat with hestia.');
+      const resetReplies: Reply[] = [];
+      await resetBot(actor({ channelId: BOT_HOME, admin: true, replies: resetReplies }), botCtx);
+      assert.equal(resetReplies[0]?.content, 'New chat with hestia.');
 
-    const stranger: Reply[] = [];
-    await askBot(actor({ channelId: BOT_HOME, admin: false, replies: stranger }), ctx(env));
-    assert.equal(stranger[0]?.content, 'You do not have permission to use that command.');
+      const stranger: Reply[] = [];
+      await askBot(actor({ channelId: BOT_HOME, admin: false, replies: stranger }), botCtx);
+      assert.equal(stranger[0]?.content, 'You do not have permission to use that command.');
+    } finally {
+      cleanup();
+    }
   });
 });
 
@@ -201,7 +227,7 @@ describe('admin autocomplete', () => {
     const respond = async (choices: unknown) => {
       seen.push(choices);
     };
-    const env = ctx({
+    const { ctx: botCtx, cleanup } = seeded({
       ADMIN_CHANNEL_ID: ADMIN,
       ADMIN_ROLE_ID: ROLE,
       BOT_CHANNELS: `hestia:${BOT_HOME},iris:40100`,
@@ -215,8 +241,9 @@ describe('admin autocomplete', () => {
     for (const item of cases) {
       const interaction = actor({ ...item }) as unknown as AutocompleteInteraction;
       (interaction as unknown as { respond: typeof respond }).respond = respond;
-      await autocompleteBots(interaction, env);
+      await autocompleteBots(interaction, botCtx);
     }
+    cleanup();
     assert.deepEqual(seen[0], []);
     assert.deepEqual(seen[1], []);
     assert.deepEqual(seen[2], [{ name: 'hestia', value: 'hestia' }]);
@@ -242,6 +269,7 @@ describe('/help filtering', () => {
     assert.match(there, /\/disk/);
     assert.match(there, /\/restart/);
     assert.match(there, /\/ask-reset/);
+    assert.match(there, /\/bots/);
     assert.match(there, /\/purge/);
     assert.match(there, /\*\*Admin\*\*/);
   });
@@ -255,7 +283,7 @@ describe('slash command visibility', () => {
       .filter((command) => command.default_member_permissions === manageGuild)
       .map((command) => command.name)
       .sort();
-    assert.deepEqual(hidden, ['announce', 'ask', 'ask-reset', 'disk', 'nowplaying', 'pending', 'restart', 'unlink']);
+    assert.deepEqual(hidden, ['announce', 'ask', 'ask-reset', 'bots', 'disk', 'nowplaying', 'pending', 'restart', 'unlink']);
     const purge = slashCommandBody().find((command) => command.name === 'purge');
     assert.equal(purge?.default_member_permissions, manageMessages);
     const help = slashCommandBody().find((command) => command.name === 'help');

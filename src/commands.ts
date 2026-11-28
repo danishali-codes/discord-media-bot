@@ -1,4 +1,9 @@
-import { PermissionFlagsBits, SlashCommandBuilder, type RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
+import {
+  ChannelType,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+  type RESTPostAPIChatInputApplicationCommandsJSONBody,
+} from 'discord.js';
 
 export function slashCommandBody(): RESTPostAPIChatInputApplicationCommandsJSONBody[] {
   const link = new SlashCommandBuilder()
@@ -91,6 +96,34 @@ export function slashCommandBody(): RESTPostAPIChatInputApplicationCommandsJSONB
   const askReset = adminOnly('ask-reset', 'Start a fresh MausBot chat').addStringOption((option) =>
     option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
   );
+  const bots = adminOnly('bots', 'Choose which MausBot answers in a channel')
+    .addSubcommand((sub) => sub.setName('list').setDescription('Show each MausBot and its channel'))
+    .addSubcommand((sub) =>
+      sub
+        .setName('set')
+        .setDescription('Assign a MausBot to a text channel')
+        .addStringOption((option) =>
+          option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
+        )
+        .addChannelOption((option) =>
+          option
+            .setName('channel')
+            .setDescription('Text channel')
+            .setRequired(true)
+            .addChannelTypes(ChannelType.GuildText),
+        )
+        .addBooleanOption((option) =>
+          option.setName('replace').setDescription('Take the channel if another bot has it').setRequired(false),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('remove')
+        .setDescription('Unassign a MausBot')
+        .addStringOption((option) =>
+          option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
+        ),
+    );
   const unlinkUser = adminOnly('unlink', "Remove another member's account link").addUserOption((option) =>
     option.setName('user').setDescription('Member to unlink').setRequired(true),
   );
@@ -132,6 +165,7 @@ export function slashCommandBody(): RESTPostAPIChatInputApplicationCommandsJSONB
     restart.toJSON(),
     ask.toJSON(),
     askReset.toJSON(),
+    bots.toJSON(),
     unlinkUser.toJSON(),
     purge.toJSON(),
   ];

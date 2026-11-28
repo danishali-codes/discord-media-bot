@@ -1,4 +1,5 @@
 import { Client, GatewayIntentBits } from 'discord.js';
+import { parseAllowlist } from './allow';
 import { registerBotChat } from './bot-chat';
 import { parseBotChannels } from './bots';
 import { openDatabase } from './db';
@@ -11,11 +12,14 @@ import { startWebhook } from './webhook';
 async function main(): Promise<void> {
   const env = loadEnv();
   const db = openDatabase('data/bot.sqlite');
+  db.seedBotChannels(parseBotChannels(env.BOT_CHANNELS), parseAllowlist(env.BOT_NAMES));
   const seerr = new SeerrClient({ baseUrl: env.SEERR_URL, apiKey: env.SEERR_API_KEY });
-  const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers];
-  if (parseBotChannels(env.BOT_CHANNELS).length > 0) {
-    intents.push(GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent);
-  }
+  const intents = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ];
   const client = new Client({ intents });
   const ctx = { env, db, seerr, client };
 
