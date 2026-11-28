@@ -56,8 +56,26 @@ export function isScheduleDue(
   return { due, key };
 }
 
-export const DEFAULT_WEEKLY_CRON = '0 20 * * 0';
+export const DEFAULT_WEEKLY_CRON = '0 10 * * 1';
+export const DEFAULT_INACTIVE_CRON = '0 20 * * 0';
 export const DUBAI = 'Asia/Dubai';
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Dubai-local stamp keys. A gap under 7 days is the same window, so Sunday 20:00 then Monday 10:00 does not post twice. */
+export function repeatsWeeklyWindow(lastKey: string | undefined, key: string): boolean {
+  const last = stampInstant(lastKey);
+  const next = stampInstant(key);
+  if (last === undefined || next === undefined) return false;
+  const gap = next - last;
+  return gap >= 0 && gap < WEEK_MS;
+}
+
+function stampInstant(key: string | undefined): number | undefined {
+  if (!key || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(key)) return undefined;
+  const time = Date.parse(`${key}:00Z`);
+  return Number.isNaN(time) ? undefined : time;
+}
 
 function parseNumber(value: string | undefined, min: number, max: number): number | undefined {
   if (!value || !/^\d+$/.test(value)) return undefined;

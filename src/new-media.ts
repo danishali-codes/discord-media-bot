@@ -10,13 +10,18 @@ export type NewReport = {
   totals: NewTotals;
 };
 
+/** Rolling window that ends at `now` (the weekly post uses Monday 10:00 Asia/Dubai). */
+export function addedSince(now: Date, days: number): Date {
+  return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+}
+
 export async function collectNew(
   env: Env,
   seerr: SeerrClient,
   days: number,
   fetchImpl: typeof fetch = fetch,
 ): Promise<NewReport> {
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const since = addedSince(new Date(), days);
   if (jellyfinConfigured(env)) {
     const items = await new JellyfinClient(env.JELLYFIN_URL, env.JELLYFIN_API_KEY, fetchImpl).recent(since);
     const grouped = groupNewItems(items);

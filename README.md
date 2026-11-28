@@ -75,14 +75,15 @@ Copy `.env.example` to `.env`. Values stay out of git.
 | `LINKS_EXTRA` | Optional. More `/link` entries: `Name\|https://example.com,Other\|https://example.org`. |
 | `UPTIME_KUMA_URL` | Optional. Kuma base URL. `/status` also needs `UPTIME_KUMA_STATUS_SLUG` (the slug in the public status page URL). |
 | `STATUS_CHANNEL_ID` | Optional. Where Kuma down / back up alerts are posted. If blank, the webhook is accepted and ignored. |
-| `ANNOUNCE_CHANNEL_ID` | Optional. `/announce` and the Sunday "New this week" post. If blank, `/announce` uses the current channel and the weekly post is skipped. |
+| `ANNOUNCE_CHANNEL_ID` | Optional. `/announce` and the Monday "New this week" post. If blank, `/announce` uses the current channel and the weekly post is skipped. |
 | `SONARR_URL` | Optional. Sonarr base URL. Settings → General → API Key is `SONARR_API_KEY`. Used by `/upcoming`. |
 | `TAUTULLI_URL` | Optional. Tautulli base URL. Settings → Web Interface → API key is `TAUTULLI_API_KEY`. Plex watch history only. `/stats` and the inactivity check match Tautulli on the Seerr user's Plex username, not the name typed in `/link-account`. Jellyfin activity uses the Seerr user's Jellyfin username. |
 | `BESZEL_URL` | Optional. Beszel hub URL. `BESZEL_EMAIL` and `BESZEL_PASSWORD` are the admin login. Used by `/disk`. |
 | `ARCANE_URL` | Optional. Arcane base URL. System → API Keys is `ARCANE_API_KEY`. `ARCANE_ENV_ID` is the environment id (`0` is the local Docker engine). |
 | `RESTART_ALLOWLIST` | Optional. Comma-separated container names `/restart` may touch. Anything else is refused. Names containing `:` are ignored. |
-| `NEW_THIS_WEEK_CRON` | Optional. Five-field cron `minute hour * * weekday` in Asia/Dubai. Default `0 20 * * 0` (Sunday 20:00). Weekday may be `0`-`7` or `sun`-`sat`. |
+| `NEW_THIS_WEEK_CRON` | Optional. Five-field cron `minute hour * * weekday` in Asia/Dubai. Default `0 10 * * 1` (Monday 10:00). Weekday may be `0`-`7` or `sun`-`sat`. |
 | `DECLINE_DM_MAX_AGE_DAYS` | Optional. Default 14. A decline DM is only sent when the request was made within this many days. Seerr's scans decline old requests whose media was removed from Radarr or Sonarr; those stay quiet. |
+| `INACTIVE_REPORT_CRON` | Optional. Same five-field cron in Asia/Dubai. Default `0 20 * * 0` (Sunday 20:00). The inactivity list keeps this slot when the weekly post moves. |
 | `INACTIVE_DAYS` | Optional. Default 60. Linked members with no Tautulli or Jellyfin activity in that many days are listed in the admin channel. |
 | `N8N_BOTS_WEBHOOK_URL` | Optional. n8n webhook for MausBot chat. If blank, `/ask` and the bot channels do nothing. |
 | `N8N_BOTS_SECRET` | Optional. Sent as the raw `Authorization` header to that webhook. No `Bearer` prefix unless you put the same prefix in n8n. |
@@ -158,10 +159,10 @@ Apply the notification to the monitors you care about. Status `0` posts a red "D
 
 ## Weekly jobs
 
-The process checks every 30 seconds. On Sunday at 20:00 Asia/Dubai (or `NEW_THIS_WEEK_CRON`) it does two things, once each:
+The process checks every 30 seconds. Both clocks are Asia/Dubai, passed into the cron check as `Asia/Dubai` (the host `TZ` is not what decides the minute). Each job has its own stamp and runs once per matching minute. If the bot is down during that minute, that occurrence is skipped. There is no catch-up.
 
-- Posts "New this week" to `ANNOUNCE_CHANNEL_ID`, using the same 7-day list as `/new`, with poster thumbnails. It does not post a message per item. Skipped when the channel is unset or nothing was added. If the bot is down during that minute, that week is skipped. There is no catch-up.
-- Lists linked members with no Tautulli or Jellyfin activity for `INACTIVE_DAYS` (default 60) in the admin channel. Someone the bot cannot find in either source is left off the list. If neither Tautulli nor Jellyfin is configured, the check is skipped. Nothing is unlinked automatically.
+- Posts "New this week" on Monday at 10:00 (or `NEW_THIS_WEEK_CRON`) to `ANNOUNCE_CHANNEL_ID`. The list is the same 7-day window as `/new`, and it ends when the job runs. Shows are grouped, with posters on the first messages and further titles in later ones. Skipped when the channel is unset or nothing was added. The stamp is that minute's Dubai clock (`YYYY-MM-DDTHH:MM`) and is written only after every message in the post has been sent. A new slot less than 7 days after the stored stamp is the same window and does not post, so a Sunday 20:00 post is not repeated on Monday 10:00 the next morning. That stamp stays put, and the following Monday still posts.
+- Lists linked members with no Tautulli or Jellyfin activity for `INACTIVE_DAYS` (default 60) in the admin channel on Sunday at 20:00 (or `INACTIVE_REPORT_CRON`). Someone the bot cannot find in either source is left off the list. If neither Tautulli nor Jellyfin is configured, the check is skipped. Nothing is unlinked automatically.
 
 ## Arcane restart
 

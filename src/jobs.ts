@@ -4,7 +4,7 @@ import { JellyfinClient, jellyfinConfigured } from './jellyfin';
 import { classifyActivity, mediaUsernames, type ActivityHit } from './library';
 import { collectNew } from './new-media';
 import { renderNew } from './present';
-import { DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron } from './schedule';
+import { DEFAULT_INACTIVE_CRON, DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron, repeatsWeeklyWindow } from './schedule';
 import { matchTautulliUser, TautulliClient, tautulliConfigured } from './tautulli';
 
 const WEEKLY = 'weekly-new';
@@ -13,7 +13,10 @@ let running = false;
 
 export function startJobs(ctx: AppContext): void {
   if (ctx.env.NEW_THIS_WEEK_CRON && !parseCron(ctx.env.NEW_THIS_WEEK_CRON)) {
-    console.warn('NEW_THIS_WEEK_CRON is invalid; using Sunday 20:00 Asia/Dubai');
+    console.warn('NEW_THIS_WEEK_CRON is invalid; using Monday 10:00 Asia/Dubai');
+  }
+  if (ctx.env.INACTIVE_REPORT_CRON && !parseCron(ctx.env.INACTIVE_REPORT_CRON)) {
+    console.warn('INACTIVE_REPORT_CRON is invalid; using Sunday 20:00 Asia/Dubai');
   }
   const timer = setInterval(() => {
     void runJobs(ctx);
@@ -25,14 +28,22 @@ async function runJobs(ctx: AppContext): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const slot = parseCron(ctx.env.NEW_THIS_WEEK_CRON) ?? parseCron(DEFAULT_WEEKLY_CRON);
-    if (!slot) return;
     const now = new Date();
-    await runOnce(ctx, WEEKLY, slot, now, () => postNewThisWeek(ctx));
-    await runOnce(ctx, INACTIVE, slot, now, () => postInactive(ctx));
+    const weekly = parseCron(ctx.env.NEW_THIS_WEEK_CRON) ?? parseCron(DEFAULT_WEEKLY_CRON);
+    const inactive = parseCron(ctx.env.INACTIVE_REPORT_CRON) ?? parseCron(DEFAULT_INACTIVE_CRON);
+    if (weekly) await runWeekly(ctx, weekly, now);
+    if (inactive) await runOnce(ctx, INACTIVE, inactive, now, () => postInactive(ctx));
   } finally {
     running = false;
   }
+}
+
+async function runWeekly(ctx: AppContext, slot: NonNullable<ReturnType<typeof parseCron>>, now: Date): Promise<void> {
+  const last = ctx.db.getStamp(WEEKLY);
+  const due = isScheduleDue(slot, now, DUBAI, last);
+  if (!due.due) return;
+  if (repeatsWeeklyWindow(last, due.key)) return;
+  await runOnce(ctx, WEEKLY, slot, now, () => postNewThisWeek(ctx));
 }
 
 async function runOnce(
