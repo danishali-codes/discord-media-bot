@@ -16,7 +16,7 @@ import {
   type InteractionReplyOptions,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import { accountGate, canManage, dm, failureText } from './access';
+import { accountGate, adminCommandChannelOk, canManage, channelPlace, dm, failureText } from './access';
 import { formatMonitor, parseStatusPage } from './kuma';
 import { formatRequestLine, requestMatches, type UserRequest } from './check-format';
 import type { AppContext } from './context';
@@ -63,7 +63,7 @@ const ADMIN_HELP: Array<[string, string]> = [
   ['/restart', 'Restart an allowlisted container. Admin channel only, with a confirm button.'],
   ['/unlink', "Remove another member's link."],
   ['/purge', 'Delete the last N messages or the last N days in this channel, with a confirm button.'],
-  ['/ask', "Chat with a MausBot. In that bot's channel it continues the thread; elsewhere it starts a new one."],
+  ['/ask', "Chat with a MausBot. In that bot's channel it continues the thread. In the admin channel it starts a new one."],
   ['/ask-reset', 'Forget the stored MausBot thread so the next message starts fresh.'],
 ];
 
@@ -404,12 +404,23 @@ async function stats(interaction: ChatInputCommandInteraction, ctx: AppContext):
   }
 }
 
-async function help(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
+export async function helpDescription(
+  interaction: ChatInputCommandInteraction,
+  adminRoleId: string | undefined,
+  adminChannelId: string | undefined,
+): Promise<string> {
   const lines = MEMBER_HELP.map(([command, text]) => `**${command}** — ${text}`);
-  if (canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    lines.push('', '**Admin**', ...ADMIN_HELP.map(([command, text]) => `**${command}** — ${text}`));
-  }
-  const embed = new EmbedBuilder().setColor(BLURPLE).setTitle('Commands').setDescription(lines.join('\n').slice(0, 4000));
+  const place = canManage(interaction, adminRoleId) ? await channelPlace(interaction) : interaction;
+  const showAdmin = canManage(interaction, adminRoleId) && adminCommandChannelOk(place, adminChannelId);
+  if (showAdmin) lines.push('', '**Admin**', ...ADMIN_HELP.map(([command, text]) => `**${command}** — ${text}`));
+  return lines.join('\n');
+}
+
+async function help(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
+  const embed = new EmbedBuilder()
+    .setColor(BLURPLE)
+    .setTitle('Commands')
+    .setDescription((await helpDescription(interaction, ctx.env.ADMIN_ROLE_ID, ctx.env.ADMIN_CHANNEL_ID)).slice(0, 4000));
   await interaction.reply({ flags: MessageFlags.Ephemeral, embeds: [embed] });
 }
 

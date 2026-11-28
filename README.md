@@ -2,7 +2,7 @@
 
 Discord bot for Danish's home media server. Members link a Jellyfin or Plex account, request movies and shows through Seerr, and admins approve, decline, or alter those requests from Discord. The same bot can show the library, playback reports, Uptime Kuma, and a few admin tools.
 
-Re-register slash commands after this update (`node dist/register.js`, or the Docker command in Deploy). New command names do not appear until you do.
+Re-register slash commands after this update (`node dist/register.js`, or the Docker command in Deploy). New command names do not appear until you do, and the admin commands stay visible to everyone until that register applies the Manage Server permission.
 
 ## Commands
 
@@ -21,16 +21,16 @@ Re-register slash commands after this update (`node dist/register.js`, or the Do
 | `/report` | Linked member | Modal for a playback problem. Opens a Seerr issue when the title is in the library, and posts it for admins. |
 | `/link` | Any member | The service URLs that are set in the environment. |
 | `/status` | Any member | Uptime Kuma monitors, up or down, with 24h uptime when Kuma sends it. |
-| `/help` | Any member | This list. Admin commands are included only for admins. |
-| `/announce` | Admin | Modal, then an embed in `ANNOUNCE_CHANNEL_ID` or the current channel. |
-| `/pending` | Admin | Pending Seerr requests as poster embeds with Approve, Decline, and Alter. |
-| `/nowplaying` | Admin | Current Tautulli (Plex) and Jellyfin sessions. |
-| `/disk` | Admin | Disk percent per Beszel system. A warning shows at 80% or more. |
-| `/restart service` | Admin | Restarts one allowlisted container through Arcane. Only in the admin channel, and only after a confirm button. |
-| `/unlink user` | Admin | Removes that member's link and any pending link, then DMs them. |
-| `/purge count\|days [user] [include_pinned]` | Admin with Manage Messages | Deletes the last `count` messages (up to 1000) or everything from the last `days` days (up to 30) in the current channel. Optional filter by member; pinned messages are kept unless `include_pinned` is set. Shows how many will go and asks for a confirm button. Messages older than 14 days are deleted one at a time because Discord cannot bulk-delete them. The bot needs Manage Messages and Read Message History in that channel. |
-| `/ask bot message` | Admin | Sends a message to a MausBot through n8n. In that bot's channel the reply is public and continues the stored thread. Anywhere else the reply is ephemeral and starts a new thread. |
-| `/ask-reset bot` | Admin | Forgets that bot's stored thread. `!new` in the bot's channel does the same for that channel. |
+| `/help` | Any member | This list. Admin commands are included only when an admin runs it in the admin channel. |
+| `/announce` | Admin, admin channel | Modal, then an embed in `ANNOUNCE_CHANNEL_ID` or the current channel. |
+| `/pending` | Admin, admin channel | Pending Seerr requests as poster embeds with Approve, Decline, and Alter. |
+| `/nowplaying` | Admin, admin channel | Current Tautulli (Plex) and Jellyfin sessions. |
+| `/disk` | Admin, admin channel | Disk percent per Beszel system. A warning shows at 80% or more. |
+| `/restart service` | Admin, admin channel | Restarts one allowlisted container through Arcane. A thread under the admin channel counts. Only after a confirm button. |
+| `/unlink user` | Admin, admin channel | Removes that member's link and any pending link, then DMs them. |
+| `/purge count\|days [user] [include_pinned]` | Admin with Manage Messages | Deletes the last `count` messages (up to 1000) or everything from the last `days` days (up to 30) in the current channel. Optional filter by member; pinned messages are kept unless `include_pinned` is set. Shows how many will go and asks for a confirm button. Messages older than 14 days are deleted one at a time because Discord cannot bulk-delete them. The bot needs Manage Messages and Read Message History in that channel. Works in every channel. |
+| `/ask bot message` | Admin, admin channel or that bot's channel | Sends a message to a MausBot through n8n. In that bot's channel the reply is public and continues the stored thread. In the admin channel the reply is ephemeral and starts a new thread. |
+| `/ask-reset bot` | Admin, admin channel or that bot's channel | Forgets that bot's stored thread. `!new` in the bot's channel does the same for that channel. |
 
 Member commands reply ephemerally (only you see them), except the admin cards from `/pending` and the public announcement. `/request` has to be used in the requests channel. Discord does not offer guild commands inside a DM, so registration stays guild-scoped.
 
@@ -39,6 +39,12 @@ A pending link gets "Your link is awaiting approval" from `/request`, `/check`, 
 When someone joins, the bot DMs them to run `/link-account`, and mentions `/help`. The DM is skipped if they have DMs closed. Approve, decline, available, and resolved-report notices are also DMs, and those fail quietly when DMs are closed.
 
 Admin means Manage Server, or the optional `ADMIN_ROLE_ID`. Administrator counts because it includes Manage Server.
+
+`/announce`, `/pending`, `/nowplaying`, `/disk`, `/restart`, `/unlink`, `/ask`, and `/ask-reset` are registered with Manage Server, so members without that permission do not see them. They only run in `ADMIN_CHANNEL_ID`, including a thread under that channel. Anywhere else the bot replies ephemerally and points at that channel. `/ask` and `/ask-reset` also run in a channel listed in `BOT_CHANNELS`, and they stay admin-only there. `/purge` is separate: it needs Manage Messages and still works in every channel. `/help` lists the admin commands only for an admin in the admin channel. If `ADMIN_CHANNEL_ID` is missing at runtime, the bot logs a warning and keeps the admin check only.
+
+Discord administrators can still open these commands in other channels, because Administrator bypasses command permissions. The bot refuses them there. Optional: in Server Settings → Integrations, open this bot and limit the admin commands to the admin channel. That hides them in the picker. It does not replace the check above.
+
+Re-run `node dist/register.js` (or the Docker register command in Deploy) after deploying this update. Until you do, Discord keeps the previous command list and members can still see the admin commands.
 
 ## Discord app
 
@@ -60,13 +66,13 @@ Copy `.env.example` to `.env`. Values stay out of git.
 | `DISCORD_TOKEN` | Bot token. |
 | `DISCORD_CLIENT_ID` | Application id. |
 | `DISCORD_GUILD_ID` | Server where commands are registered and join DMs are sent. |
-| `ADMIN_CHANNEL_ID` | Channel for pending media requests and link confirmations. |
+| `ADMIN_CHANNEL_ID` | Channel for pending media requests, link confirmations, and the admin slash commands. A thread under this channel counts. |
 | `REQUESTS_CHANNEL_ID` | Only channel where `/request` runs. |
 | `SEERR_URL` | Seerr base URL, for example `http://192.168.1.14:5055`. No path, no trailing slash required. |
 | `SEERR_API_KEY` | Admin API key. It must be allowed to list users, create requests for another user (`userId`), and approve or decline. |
 | `WEBHOOK_SECRET` | Exact `Authorization` header value Seerr sends. No `Bearer` prefix unless you put the same prefix in both places. |
 | `WEBHOOK_PORT` | Port the webhook listens on, inside the container and on the host. |
-| `ADMIN_ROLE_ID` | Optional. Members with this role may use admin commands and the Approve / Decline / Alter / report buttons, along with anyone who has Manage Server. |
+| `ADMIN_ROLE_ID` | Optional. Members with this role may use admin commands and the Approve / Decline / Alter / report buttons, along with anyone who has Manage Server. The admin slash commands are hidden unless the member has Manage Server. A server admin can also allow this role for those commands under Server Settings → Integrations. |
 | `JELLYFIN_URL` | Optional. Jellyfin base URL, for example `http://192.168.1.14:8096`. Dashboard → API Keys is `JELLYFIN_API_KEY`. |
 | `JELLYFIN_PUBLIC_URL` | Optional. Browser URL shown by `/link` and on `/random`. |
 | `PLEX_PUBLIC_URL` | Optional. Browser URL for `/link`. |
@@ -166,7 +172,7 @@ The process checks every 30 seconds. Both clocks are Asia/Dubai, passed into the
 
 ## Arcane restart
 
-`/restart` calls `POST /api/environments/{ARCANE_ENV_ID}/containers/{name}/restart` with header `X-Api-Key`. Arcane accepts the container id or name. The name has to be on `RESTART_ALLOWLIST`. The command only runs in `ADMIN_CHANNEL_ID`, asks for a confirm button, and then posts who restarted it in that channel.
+`/restart` calls `POST /api/environments/{ARCANE_ENV_ID}/containers/{name}/restart` with header `X-Api-Key`. Arcane accepts the container id or name. The name has to be on `RESTART_ALLOWLIST`. The command only runs in `ADMIN_CHANNEL_ID` (a thread under that channel counts), asks for a confirm button, and then posts who restarted it in that channel. The container-name suggestions are empty unless the person is an admin in that channel.
 
 ## Beszel disk
 
@@ -190,7 +196,7 @@ Re-run the register command after a command name, option, or description changes
 
 On a machine with Node 20+ you can also `npm ci`, `npm run build`, and `npm run register` outside Docker. `npm test` runs the Seerr client, username-matching, and the pure-logic tests. It does not connect to Discord or Seerr.
 
-Re-run register after pulling this update. The new slash commands are invisible until you do.
+Re-run register after pulling this update. New slash commands stay invisible until you do, and the Manage Server permission on the admin commands is applied only when you re-register. Optionally, also limit those commands to the admin channel in Server Settings → Integrations.
 
 ## How requests work
 
@@ -216,7 +222,7 @@ OpenMausBot's Bot API listens on `127.0.0.1:8800`. The n8n container has to be a
 
 In a channel listed in `BOT_CHANNELS`, an admin message that is not from a bot is forwarded. Other people's messages are ignored, and the bot reacts with ⛔ when it can. `!new` in that channel clears the stored thread instead of sending it. Admins are Manage Server or `ADMIN_ROLE_ID`, the same check as the other admin commands.
 
-There is one stored thread per bot and channel, in `data/bot.sqlite`. `/ask` continues it only inside that bot's channel. Used anywhere else, `/ask` sends `thread: null` and does not save the thread n8n returns. `/ask-reset` deletes every stored thread for that bot. Each person can send one message every 6 seconds.
+There is one stored thread per bot and channel, in `data/bot.sqlite`. `/ask` and `/ask-reset` run in the admin channel and in a channel listed in `BOT_CHANNELS`. `/ask` continues the stored thread only inside that bot's channel. In the admin channel it sends `thread: null` and does not save the thread n8n returns. `/ask-reset` deletes every stored thread for that bot. Each person can send one message every 6 seconds. Bot-name suggestions are empty unless the person is an admin in one of those channels.
 
 The bot shows a typing indicator while it waits. The webhook call times out after 70 seconds. If n8n says the bot is still working, this bot polls every 10 seconds for up to 5 minutes, then says to check MausBot.
 
@@ -248,4 +254,4 @@ Response:
 
 `reply` is shown when it is non-empty, split into Discord messages of at most 2000 characters. Code fences that cross a split are closed and reopened. `status` is used when there is no reply yet: `working` keeps polling, and `needs_approval` posts `⚠️ <bot> needs approval in the MausBot app`. Failures are a short message in Discord. The detail stays in the container logs.
 
-Re-register slash commands after this update so `/ask` and `/ask-reset` appear.
+Re-register slash commands after this update so `/ask` and `/ask-reset` pick up the Manage Server permission. Until you do, members can still see them.
