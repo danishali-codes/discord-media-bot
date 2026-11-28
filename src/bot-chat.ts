@@ -20,7 +20,7 @@ import {
   type BotChannel,
   type BotTurn,
 } from './bots';
-import { canManage } from './access';
+import { adminCommandChannelOk, canManage, channelPlace, requireAdminCommand } from './access';
 import type { AppContext } from './context';
 import { callBotWebhook } from './n8n-bots';
 
@@ -39,17 +39,22 @@ export function registerBotChat(client: AppContext['client'], ctx: AppContext): 
 }
 
 export async function autocompleteBots(interaction: AutocompleteInteraction, ctx: AppContext): Promise<void> {
+  const homes = botHomeChannelIds(ctx.env.BOT_CHANNELS);
+  const admin = canManage(interaction, ctx.env.ADMIN_ROLE_ID);
+  const place = admin ? await channelPlace(interaction) : interaction;
+  const allowed = admin && adminCommandChannelOk(place, ctx.env.ADMIN_CHANNEL_ID, homes);
   const focused = interaction.options.getFocused().toLowerCase();
-  const choices = parseBotChannels(ctx.env.BOT_CHANNELS)
-    .filter((bot) => bot.name.toLowerCase().includes(focused))
-    .slice(0, 25)
-    .map((bot) => ({ name: bot.name, value: bot.name }));
+  const choices = allowed
+    ? parseBotChannels(ctx.env.BOT_CHANNELS)
+        .filter((bot) => bot.name.toLowerCase().includes(focused))
+        .slice(0, 25)
+        .map((bot) => ({ name: bot.name, value: bot.name }))
+    : [];
   await interaction.respond(choices);
 }
 
 export async function askBot(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
-  if (!canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to use that command.' });
+  if (!(await requireAdminCommand(interaction, ctx.env.ADMIN_ROLE_ID, ctx.env.ADMIN_CHANNEL_ID, botHomeChannelIds(ctx.env.BOT_CHANNELS)))) {
     return;
   }
   const bots = parseBotChannels(ctx.env.BOT_CHANNELS);
@@ -101,8 +106,7 @@ export async function askBot(interaction: ChatInputCommandInteraction, ctx: AppC
 }
 
 export async function resetBot(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
-  if (!canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to use that command.' });
+  if (!(await requireAdminCommand(interaction, ctx.env.ADMIN_ROLE_ID, ctx.env.ADMIN_CHANNEL_ID, botHomeChannelIds(ctx.env.BOT_CHANNELS)))) {
     return;
   }
   const bot = findBot(parseBotChannels(ctx.env.BOT_CHANNELS), interaction.options.getString('bot', true));
@@ -278,6 +282,10 @@ async function typing(channel: TextBasedChannel | null): Promise<void> {
 
 function botChatEnabled(ctx: AppContext): boolean {
   return Boolean(ctx.env.N8N_BOTS_WEBHOOK_URL && parseBotChannels(ctx.env.BOT_CHANNELS).length > 0);
+}
+
+function botHomeChannelIds(raw: string | undefined): string[] {
+  return parseBotChannels(raw).map((bot) => bot.channelId);
 }
 
 function messageIsAdmin(message: Message, adminRoleId: string | undefined): boolean {

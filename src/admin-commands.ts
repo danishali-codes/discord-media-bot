@@ -16,7 +16,7 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import { canManage, dm, failureText } from './access';
+import { adminCommandChannelOk, canManage, channelPlace, dm, failureText, requireAdminCommand } from './access';
 import { isAllowed, parseAllowlist } from './allow';
 import { ArcaneClient, arcaneConfigured } from './arcane';
 import { BeszelClient, beszelConfigured, diskLine } from './beszel';
@@ -98,19 +98,20 @@ export async function handleAdminComponent(interaction: Interaction, ctx: AppCon
 }
 
 export async function autocompleteRestart(interaction: AutocompleteInteraction, ctx: AppContext): Promise<void> {
+  const place = canManage(interaction, ctx.env.ADMIN_ROLE_ID) ? await channelPlace(interaction) : interaction;
+  const allowed = canManage(interaction, ctx.env.ADMIN_ROLE_ID) && adminCommandChannelOk(place, ctx.env.ADMIN_CHANNEL_ID);
   const focused = interaction.options.getFocused().toLowerCase();
-  const choices = parseAllowlist(ctx.env.RESTART_ALLOWLIST)
-    .filter((name) => name.toLowerCase().includes(focused))
-    .slice(0, 25)
-    .map((name) => ({ name, value: name }));
+  const choices = allowed
+    ? parseAllowlist(ctx.env.RESTART_ALLOWLIST)
+        .filter((name) => name.toLowerCase().includes(focused))
+        .slice(0, 25)
+        .map((name) => ({ name, value: name }))
+    : [];
   await interaction.respond(choices);
 }
 
 async function announce(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
-  if (!canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to announce.' });
-    return;
-  }
+  if (!(await requireAdmin(interaction, ctx))) return;
   await interaction.showModal(
     new ModalBuilder()
       .setCustomId('announce:modal')
@@ -127,10 +128,7 @@ async function announce(interaction: ChatInputCommandInteraction, ctx: AppContex
 }
 
 async function postAnnouncement(interaction: ModalSubmitInteraction, ctx: AppContext): Promise<void> {
-  if (!canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to announce.' });
-    return;
-  }
+  if (!(await requireAdmin(interaction, ctx))) return;
   const title = interaction.fields.getTextInputValue('title').trim();
   const message = interaction.fields.getTextInputValue('message').trim();
   const embed = new EmbedBuilder().setColor(BLURPLE).setTitle(title).setDescription(message).setFooter({ text: `Announced by ${interaction.user.tag}` });
@@ -233,10 +231,6 @@ async function disk(interaction: ChatInputCommandInteraction, ctx: AppContext): 
 
 async function restart(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<void> {
   if (!(await requireAdmin(interaction, ctx))) return;
-  if (interaction.channelId !== ctx.env.ADMIN_CHANNEL_ID) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: `Use /restart in <#${ctx.env.ADMIN_CHANNEL_ID}>.` });
-    return;
-  }
   if (!arcaneConfigured(ctx.env)) {
     await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'Arcane is not configured.' });
     return;
@@ -258,14 +252,7 @@ async function restart(interaction: ChatInputCommandInteraction, ctx: AppContext
 }
 
 async function confirmRestart(interaction: ButtonInteraction, ctx: AppContext): Promise<void> {
-  if (!canManage(interaction, ctx.env.ADMIN_ROLE_ID)) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to restart containers.' });
-    return;
-  }
-  if (interaction.channelId !== ctx.env.ADMIN_CHANNEL_ID) {
-    await interaction.reply({ flags: MessageFlags.Ephemeral, content: `Use /restart in <#${ctx.env.ADMIN_CHANNEL_ID}>.` });
-    return;
-  }
+  if (!(await requireAdmin(interaction, ctx))) return;
   const name = interaction.customId.slice('restart:yes:'.length);
   const allow = parseAllowlist(ctx.env.RESTART_ALLOWLIST);
   if (!isAllowed(allow, name) || !arcaneConfigured(ctx.env) || !ctx.env.ARCANE_URL || !ctx.env.ARCANE_API_KEY || !ctx.env.ARCANE_ENV_ID) {
@@ -486,10 +473,11 @@ async function loadTitle(
   }
 }
 
-async function requireAdmin(interaction: ChatInputCommandInteraction, ctx: AppContext): Promise<boolean> {
-  if (canManage(interaction, ctx.env.ADMIN_ROLE_ID)) return true;
-  await interaction.reply({ flags: MessageFlags.Ephemeral, content: 'You do not have permission to use that command.' });
-  return false;
+async function requireAdmin(
+  interaction: ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction,
+  ctx: AppContext,
+): Promise<boolean> {
+  return requireAdminCommand(interaction, ctx.env.ADMIN_ROLE_ID, ctx.env.ADMIN_CHANNEL_ID);
 }
 
 function streamLine(item: { user: string; title: string; quality: string; progress?: number; mode: string }): string {

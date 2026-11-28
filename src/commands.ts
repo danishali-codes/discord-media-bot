@@ -74,35 +74,26 @@ export function slashCommandBody(): RESTPostAPIChatInputApplicationCommandsJSONB
   const stats = new SlashCommandBuilder().setName('stats').setDescription('Your Plex watch stats from Tautulli');
   const help = new SlashCommandBuilder().setName('help').setDescription('What the bot can do');
 
-  const announce = new SlashCommandBuilder().setName('announce').setDescription('Post an announcement');
-  const nowplaying = new SlashCommandBuilder().setName('nowplaying').setDescription('Who is watching right now');
-  const pending = new SlashCommandBuilder().setName('pending').setDescription('Requests waiting for approval');
-  const disk = new SlashCommandBuilder().setName('disk').setDescription('Disk use from Beszel');
-  const restart = new SlashCommandBuilder()
-    .setName('restart')
-    .setDescription('Restart an allowlisted container')
-    .addStringOption((option) =>
-      option.setName('service').setDescription('Container name').setRequired(true).setAutocomplete(true),
-    );
-  const ask = new SlashCommandBuilder()
-    .setName('ask')
-    .setDescription('Send a message to a MausBot')
+  const announce = adminOnly('announce', 'Post an announcement');
+  const nowplaying = adminOnly('nowplaying', 'Who is watching right now');
+  const pending = adminOnly('pending', 'Requests waiting for approval');
+  const disk = adminOnly('disk', 'Disk use from Beszel');
+  const restart = adminOnly('restart', 'Restart an allowlisted container').addStringOption((option) =>
+    option.setName('service').setDescription('Container name').setRequired(true).setAutocomplete(true),
+  );
+  const ask = adminOnly('ask', 'Send a message to a MausBot')
     .addStringOption((option) =>
       option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
     )
     .addStringOption((option) =>
       option.setName('message').setDescription('What to say').setRequired(true).setMaxLength(2000),
     );
-  const askReset = new SlashCommandBuilder()
-    .setName('ask-reset')
-    .setDescription('Start a fresh MausBot chat')
-    .addStringOption((option) =>
-      option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
-    );
-  const unlinkUser = new SlashCommandBuilder()
-    .setName('unlink')
-    .setDescription("Remove another member's account link")
-    .addUserOption((option) => option.setName('user').setDescription('Member to unlink').setRequired(true));
+  const askReset = adminOnly('ask-reset', 'Start a fresh MausBot chat').addStringOption((option) =>
+    option.setName('bot').setDescription('Which bot').setRequired(true).setAutocomplete(true),
+  );
+  const unlinkUser = adminOnly('unlink', "Remove another member's account link").addUserOption((option) =>
+    option.setName('user').setDescription('Member to unlink').setRequired(true),
+  );
 
   const purge = new SlashCommandBuilder()
     .setName('purge')
@@ -144,4 +135,11 @@ export function slashCommandBody(): RESTPostAPIChatInputApplicationCommandsJSONB
     unlinkUser.toJSON(),
     purge.toJSON(),
   ];
+}
+
+function adminOnly(name: string, description: string): SlashCommandBuilder {
+  return new SlashCommandBuilder()
+    .setName(name)
+    .setDescription(description)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
 }
