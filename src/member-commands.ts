@@ -237,7 +237,11 @@ async function recent(interaction: ChatInputCommandInteraction, ctx: AppContext)
     const lead = jellyfinConfigured(ctx.env)
       ? `Added in the last ${days} days.`
       : `Added in the last ${days} days, from Seerr.`;
-    await interaction.editReply(renderNew(lead, report));
+    const [first, ...overflow] = renderNew(lead, report);
+    if (first) await interaction.editReply(first.embeds.length > 0 ? first : { content: first.content });
+    for (const message of overflow) {
+      await interaction.followUp({ content: message.content, flags: MessageFlags.Ephemeral });
+    }
   } catch (error) {
     await interaction.editReply(failureText(error, 'Could not load recent media.'));
   }

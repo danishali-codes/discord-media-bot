@@ -371,9 +371,9 @@ describe('new items', () => {
     assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '100').length, 1);
     assert.equal(jellyfinCalls.some((call) => call.includes('Ids=')), true);
     const rendered = renderNew('New this week', report);
-    assert.equal(rendered.embeds.length, 8);
-    assert.match(rendered.content, /10 movies · 2 shows · 102 episodes/);
-    assert.match(rendered.content, /\+4 more: Movie 6, Movie 7, Movie 8, Movie 9/);
+    assert.equal(rendered[0]?.embeds.length, 8);
+    assert.match(rendered[0]?.content ?? '', /10 movies · 2 shows · 102 episodes/);
+    assert.match(rendered[0]?.content ?? '', /\+4 more: Movie 6, Movie 7, Movie 8, Movie 9/);
   });
 
   it('names items past the embed cap instead of dropping them', () => {
@@ -386,8 +386,29 @@ describe('new items', () => {
       entries,
       totals: { movies: 10, shows: 0, episodes: 0 },
     });
-    assert.equal(rendered.embeds.length, 8);
-    assert.match(rendered.content, /New this week\n10 movies · 0 shows · 0 episodes\n\+2 more: Movie 8, Movie 9/);
+    assert.equal(rendered.length, 1);
+    assert.equal(rendered[0]?.embeds.length, 8);
+    assert.match(rendered[0]?.content ?? '', /New this week\n10 movies · 0 shows · 0 episodes\n\+2 more: Movie 8, Movie 9/);
+  });
+
+  it('splits overflow titles across messages instead of clipping the list', () => {
+    const overflow = Array.from({ length: 50 }, (_, index) => `Overflow ${String(index).padStart(2, '0')} ${'x'.repeat(40)}`);
+    const entries = [
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: 'movie' as const, title: `Shown ${index}`, episodeCount: 0 })),
+      ...overflow.map((title) => ({ kind: 'movie' as const, title, episodeCount: 0 })),
+      { kind: 'movie' as const, title: 'Z'.repeat(2500), episodeCount: 0 },
+      { kind: 'movie' as const, title: 'After huge', episodeCount: 0 },
+    ];
+    const posts = renderNew('New this week', {
+      entries,
+      totals: { movies: entries.length, shows: 0, episodes: 0 },
+    });
+    const text = posts.map((post) => post.content).join('\n');
+    assert.ok(posts.length > 1);
+    assert.equal(posts[0]?.embeds.length, 8);
+    for (const post of posts) assert.ok(post.content.length <= 2000, String(post.content.length));
+    for (const title of overflow) assert.ok(text.includes(title), title);
+    assert.ok(text.includes('After huge'));
   });
 });
 

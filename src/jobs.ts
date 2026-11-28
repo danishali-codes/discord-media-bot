@@ -60,7 +60,9 @@ async function postNewThisWeek(ctx: AppContext): Promise<void> {
   if (!channel?.isSendable()) return;
   const report = await collectNew(ctx.env, ctx.seerr, 7);
   if (report.entries.length === 0) return;
-  await channel.send(renderNew('New this week', report));
+  for (const message of renderNew('New this week', report)) {
+    await channel.send(message.embeds.length > 0 ? message : { content: message.content });
+  }
 }
 
 async function postInactive(ctx: AppContext): Promise<void> {

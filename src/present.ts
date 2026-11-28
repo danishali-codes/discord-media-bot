@@ -52,15 +52,61 @@ export function newEmbed(entry: GroupedNew & { posterPath?: string }): EmbedBuil
   return embed;
 }
 
+const CONTENT_MAX = 2000;
+
+export type NewMessage = { content: string; embeds: EmbedBuilder[] };
+
 export function renderNew(
   lead: string,
   report: { entries: Array<GroupedNew & { posterPath?: string }>; totals: NewTotals },
-): { content: string; embeds: EmbedBuilder[] } {
+): NewMessage[] {
   const shown = report.entries.slice(0, NEW_EMBED_CAP);
-  const rest = report.entries.slice(NEW_EMBED_CAP);
-  const lines = [lead, formatTotals(report.totals)];
-  if (rest.length > 0) lines.push(clip(`+${rest.length} more: ${rest.map((entry) => entry.title).join(', ')}`, 1500));
-  return { content: lines.join('\n'), embeds: shown.map(newEmbed) };
+  const rest = report.entries.slice(NEW_EMBED_CAP).map((entry) => entry.title);
+  const header = `${lead}\n${formatTotals(report.totals)}`;
+  const first: NewMessage = { content: header, embeds: shown.map(newEmbed) };
+  const messages: NewMessage[] = [first];
+  if (rest.length === 0) return messages;
+
+  let pending = rest;
+  let prefix = `+${rest.length} more: `;
+  let onFirst = true;
+  while (pending.length > 0) {
+    const budget = (onFirst ? CONTENT_MAX - header.length - 1 : CONTENT_MAX) - prefix.length;
+    const packed = fitTitles(pending, budget, !onFirst);
+    if (packed.taken.length === 0) {
+      if (onFirst) {
+        onFirst = false;
+        continue;
+      }
+      break;
+    }
+    const line = prefix + packed.taken.join(', ');
+    if (onFirst) first.content = `${header}\n${line}`;
+    else messages.push({ content: line, embeds: [] });
+    pending = packed.left;
+    prefix = '';
+    onFirst = false;
+  }
+  return messages;
+}
+
+function fitTitles(titles: string[], budget: number, clipToBudget: boolean): { taken: string[]; left: string[] } {
+  if (budget < 1) return { taken: [], left: titles };
+  const taken: string[] = [];
+  let used = 0;
+  for (let index = 0; index < titles.length; index += 1) {
+    const title = titles[index] ?? '';
+    const piece = title.length > CONTENT_MAX ? clip(title, CONTENT_MAX) : title;
+    const sep = taken.length > 0 ? 2 : 0;
+    if (used + sep + piece.length > budget) {
+      if (taken.length > 0 || !clipToBudget) return { taken, left: titles.slice(index) };
+      // shortcut: Discord rejects content over 2000 characters, so one title is clipped to the message
+      return { taken: [clip(title, budget)], left: titles.slice(index + 1) };
+    }
+    taken.push(piece);
+    used += sep + piece.length;
+  }
+  return { taken, left: [] };
 }
 
 function titleWithYear(title: string, year?: number): string {
