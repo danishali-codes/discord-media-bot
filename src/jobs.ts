@@ -1,9 +1,9 @@
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, MessageFlags } from 'discord.js';
 import type { AppContext } from './context';
 import { JellyfinClient, jellyfinConfigured } from './jellyfin';
 import { classifyActivity, mediaUsernames, type ActivityHit } from './library';
-import { collectNew } from './new-media';
-import { renderNew } from './present';
+import { addedSince, collectNew } from './new-media';
+import { renderNewDigest } from './new-view';
 import { DEFAULT_INACTIVE_CRON, DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron, repeatsWeeklyWindow } from './schedule';
 import { matchTautulliUser, TautulliClient, tautulliConfigured } from './tautulli';
 
@@ -69,10 +69,23 @@ async function postNewThisWeek(ctx: AppContext): Promise<void> {
   if (!ctx.env.ANNOUNCE_CHANNEL_ID) return;
   const channel = await ctx.client.channels.fetch(ctx.env.ANNOUNCE_CHANNEL_ID);
   if (!channel?.isSendable()) return;
+  const until = new Date();
+  const since = addedSince(until, 7);
   const report = await collectNew(ctx.env, ctx.seerr, 7);
-  if (report.entries.length === 0) return;
-  for (const message of renderNew('New this week', report)) {
-    await channel.send(message.embeds.length > 0 ? message : { content: message.content });
+  const messages = renderNewDigest({
+    entries: report.entries,
+    totals: report.totals,
+    since,
+    until,
+    jellyfin: jellyfinConfigured(ctx.env),
+    jellyfinPublicUrl: ctx.env.JELLYFIN_PUBLIC_URL,
+  });
+  for (const message of messages) {
+    await channel.send({
+      components: [message],
+      flags: MessageFlags.IsComponentsV2,
+      allowedMentions: { parse: [] },
+    });
   }
 }
 

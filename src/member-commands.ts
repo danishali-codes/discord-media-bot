@@ -13,6 +13,7 @@ import {
   type ChatInputCommandInteraction,
   type Interaction,
   type ModalSubmitInteraction,
+  type InteractionReplyOptions,
   type StringSelectMenuInteraction,
 } from 'discord.js';
 import { accountGate, canManage, dm, failureText } from './access';
@@ -23,8 +24,9 @@ import { requestJson } from './http';
 import { JellyfinClient, jellyfinConfigured } from './jellyfin';
 import { filterUpcoming, mediaUsernames } from './library';
 import { collectLinks } from './links';
-import { collectNew } from './new-media';
-import { renderNew, resultViews } from './present';
+import { addedSince, collectNew } from './new-media';
+import { renderNewDigest } from './new-view';
+import { resultViews } from './present';
 import { posterUrl } from './seerr';
 import { buildIssue, chooseReportTarget, parseProblem, problemLabel, type ReportCandidate } from './report';
 import { showSearch } from './request-flow';
@@ -229,21 +231,39 @@ async function recent(interaction: ChatInputCommandInteraction, ctx: AppContext)
   const days = interaction.options.getInteger('days') ?? 7;
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
+    const until = new Date();
+    const since = addedSince(until, days);
     const report = await collectNew(ctx.env, ctx.seerr, days);
-    if (report.entries.length === 0) {
-      await interaction.editReply(`Nothing new in the last ${days} days.`);
-      return;
-    }
-    const lead = jellyfinConfigured(ctx.env)
-      ? `Added in the last ${days} days.`
-      : `Added in the last ${days} days, from Seerr.`;
-    const [first, ...overflow] = renderNew(lead, report);
-    if (first) await interaction.editReply(first.embeds.length > 0 ? first : { content: first.content });
+    const [first, ...overflow] = renderNewDigest({
+      entries: report.entries,
+      totals: report.totals,
+      since,
+      until,
+      jellyfin: jellyfinConfigured(ctx.env),
+      jellyfinPublicUrl: ctx.env.JELLYFIN_PUBLIC_URL,
+    });
+    if (!first) throw new Error('New digest produced no message');
+    await interaction.editReply({
+      components: [first],
+      flags: MessageFlags.IsComponentsV2,
+      withComponents: true,
+      allowedMentions: { parse: [] },
+    });
     for (const message of overflow) {
-      await interaction.followUp({ content: message.content, flags: MessageFlags.Ephemeral });
+      await interaction.followUp({
+        components: [message],
+        flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
+        allowedMentions: { parse: [] },
+        withComponents: true,
+      } as InteractionReplyOptions);
     }
   } catch (error) {
-    await interaction.editReply(failureText(error, 'Could not load recent media.'));
+    const message = failureText(error, 'Could not load recent media.');
+    if (interaction.replied) {
+      await interaction.followUp({ content: message, flags: MessageFlags.Ephemeral });
+      return;
+    }
+    await interaction.editReply(message);
   }
 }
 

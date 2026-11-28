@@ -15,7 +15,7 @@ import { formatMonitor, parseKumaWebhook, parseStatusPage } from '../src/kuma';
 import { classifyActivity, filterUpcoming, groupNewItems, mediaUsernames, newItemDetail, newTotals } from '../src/library';
 import { collectLinks, parseExtraLinks } from '../src/links';
 import { addedSince, collectNew } from '../src/new-media';
-import { newEmbed, renderNew } from '../src/present';
+import { renderNewDigest } from '../src/new-view';
 import { buildIssue, chooseReportTarget, parseProblem } from '../src/report';
 import { DEFAULT_INACTIVE_CRON, DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron, repeatsWeeklyWindow, zonedClock } from '../src/schedule';
 import { SeerrClient, posterUrl } from '../src/seerr';
@@ -250,11 +250,10 @@ describe('new items', () => {
     assert.equal(monster?.tmdbId, 111);
     assert.equal(monster?.episodeCount, 2);
     assert.equal(newItemDetail(monster!), 'S1-S2 · 2 new episodes');
-    assert.equal(newEmbed(monster!).data.title, 'Monster (2022)');
     assert.equal(clover?.year, 2017);
     assert.equal(clover?.episodeCount, 2);
     assert.equal(newItemDetail(clover!), 'S1-S4 · 2 new episodes');
-    assert.equal(newEmbed(clover!).data.title, 'Black Clover (2017)');
+    assert.equal(clover?.jellyfinId, 'bc');
     assert.deepEqual(newTotals(grouped), { movies: 0, shows: 2, episodes: 4 });
   });
 
@@ -284,6 +283,7 @@ describe('new items', () => {
     assert.equal(grouped.length, 1);
     assert.equal(grouped[0]?.title, 'The Bear');
     assert.equal(grouped[0]?.episodeCount, 1);
+    assert.equal(grouped[0]?.jellyfinId, 'abc');
     assert.equal(newItemDetail(grouped[0]!), '1 new episode');
   });
 
@@ -363,52 +363,24 @@ describe('new items', () => {
     assert.equal(monsterEntry?.year, 2022);
     assert.equal(monsterEntry?.episodeCount, 2);
     assert.equal(monsterEntry?.posterPath, '/mon.jpg');
-    assert.equal(newEmbed(monsterEntry!).data.title, 'Monster (2022)');
+    assert.equal(report.entries.find((item) => item.title === 'Movie 0')?.jellyfinId, 'mov-0');
+    assert.equal(clover?.jellyfinId, 'bc');
     assert.equal(report.entries.some((item) => item.title === 'Wrong Movie' || item.title === 'Wrong Clover'), false);
     assert.equal(seerrCalls.length, 8);
     const startIndex = (call: string) => new URL(`http://jellyfin.test${call}`).searchParams.get('StartIndex');
     assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '0').length, 1);
     assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '100').length, 1);
     assert.equal(jellyfinCalls.some((call) => call.includes('Ids=')), true);
-    const rendered = renderNew('New this week', report);
-    assert.equal(rendered[0]?.embeds.length, 8);
-    assert.match(rendered[0]?.content ?? '', /10 movies · 2 shows · 102 episodes/);
-    assert.match(rendered[0]?.content ?? '', /\+4 more: Movie 6, Movie 7, Movie 8, Movie 9/);
-  });
-
-  it('names items past the embed cap instead of dropping them', () => {
-    const entries = Array.from({ length: 10 }, (_, index) => ({
-      kind: 'movie' as const,
-      title: `Movie ${index}`,
-      episodeCount: 0,
-    }));
-    const rendered = renderNew('New this week', {
-      entries,
-      totals: { movies: 10, shows: 0, episodes: 0 },
+    const rendered = renderNewDigest({
+      entries: report.entries,
+      totals: report.totals,
+      since: new Date('2026-11-17T06:00:00.000Z'),
+      until: new Date('2026-11-24T06:00:00.000Z'),
+      jellyfin: true,
     });
-    assert.equal(rendered.length, 1);
-    assert.equal(rendered[0]?.embeds.length, 8);
-    assert.match(rendered[0]?.content ?? '', /New this week\n10 movies · 0 shows · 0 episodes\n\+2 more: Movie 8, Movie 9/);
-  });
-
-  it('splits overflow titles across messages instead of clipping the list', () => {
-    const overflow = Array.from({ length: 50 }, (_, index) => `Overflow ${String(index).padStart(2, '0')} ${'x'.repeat(40)}`);
-    const entries = [
-      ...Array.from({ length: 8 }, (_, index) => ({ kind: 'movie' as const, title: `Shown ${index}`, episodeCount: 0 })),
-      ...overflow.map((title) => ({ kind: 'movie' as const, title, episodeCount: 0 })),
-      { kind: 'movie' as const, title: 'Z'.repeat(2500), episodeCount: 0 },
-      { kind: 'movie' as const, title: 'After huge', episodeCount: 0 },
-    ];
-    const posts = renderNew('New this week', {
-      entries,
-      totals: { movies: entries.length, shows: 0, episodes: 0 },
-    });
-    const text = posts.map((post) => post.content).join('\n');
-    assert.ok(posts.length > 1);
-    assert.equal(posts[0]?.embeds.length, 8);
-    for (const post of posts) assert.ok(post.content.length <= 2000, String(post.content.length));
-    for (const title of overflow) assert.ok(text.includes(title), title);
-    assert.ok(text.includes('After huge'));
+    const blob = JSON.stringify(rendered.map((message) => message.toJSON()));
+    assert.match(blob, /10 movies, 2 shows, 102 episodes/);
+    for (const entry of report.entries) assert.ok(blob.includes(entry.title), entry.title);
   });
 });
 
