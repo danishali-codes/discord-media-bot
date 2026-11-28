@@ -32,17 +32,30 @@ export class JellyfinClient {
   }
 
   async recent(since: Date): Promise<RawNewItem[]> {
-    const params = new URLSearchParams({
-      Recursive: 'true',
-      SortBy: 'DateCreated',
-      SortOrder: 'Descending',
-      IncludeItemTypes: 'Movie,Series,Episode',
-      MinDateCreated: since.toISOString(),
-      Fields: 'Overview,ProductionYear,DateCreated,ProviderIds,SeriesName,SeriesId',
-      Limit: '100',
-    });
-    const items = await this.items(`/Items?${params.toString()}`);
-    return items.flatMap(mapNewItem);
+    const pageSize = 100;
+    // shortcut: stop at 5000 items so a server that ignores StartIndex cannot loop forever
+    const maxItems = 5000;
+    const mapped: RawNewItem[] = [];
+    let start = 0;
+    while (mapped.length < maxItems) {
+      const params = new URLSearchParams({
+        Recursive: 'true',
+        SortBy: 'DateCreated',
+        SortOrder: 'Descending',
+        IncludeItemTypes: 'Movie,Series,Episode',
+        MinDateCreated: since.toISOString(),
+        Fields: 'Overview,ProductionYear,DateCreated,ProviderIds,SeriesName,SeriesId,ParentIndexNumber',
+        Limit: String(pageSize),
+        StartIndex: String(start),
+      });
+      const page = await this.itemPage(`/Items?${params.toString()}`);
+      mapped.push(...page.items.flatMap(mapNewItem));
+      if (page.items.length < pageSize) break;
+      start += page.items.length;
+      if (page.total !== undefined && start >= page.total) break;
+    }
+    // Episodes have no series TMDB id and their year is the air year, so load the series row.
+    return this.withSeries(mapped.slice(0, maxItems));
   }
 
   async random(type: 'movie' | 'tv' | undefined, genre?: string): Promise<JellyfinItem | undefined> {
@@ -99,14 +112,49 @@ export class JellyfinClient {
   }
 
   private async items(path: string): Promise<Record<string, unknown>[]> {
+    return (await this.itemPage(path)).items;
+  }
+
+  private async itemPage(path: string): Promise<{ items: Record<string, unknown>[]; total?: number }> {
     const { status, body } = await requestJson(this.fetchImpl, this.baseUrl + path, { headers: this.headers() });
     if (status !== 200) throw new Error('Jellyfin request failed');
-    const items = asRecord(body)?.Items;
-    if (!Array.isArray(items)) return [];
-    return items.flatMap((item) => {
-      const record = asRecord(item);
-      return record ? [record] : [];
-    });
+    const record = asRecord(body);
+    const rawItems = record?.Items;
+    const items = Array.isArray(rawItems)
+      ? rawItems.flatMap((item) => {
+          const parsed = asRecord(item);
+          return parsed ? [parsed] : [];
+        })
+      : [];
+    const reported = asNumber(record?.TotalRecordCount);
+    return { items, ...(reported !== undefined && reported >= 0 ? { total: reported } : {}) };
+  }
+
+  private async withSeries(items: RawNewItem[]): Promise<RawNewItem[]> {
+    const known = new Set(items.flatMap((item) => (item.kind === 'series' && item.seriesKey ? [item.seriesKey] : [])));
+    const missing = [
+      ...new Set(
+        items.flatMap((item) =>
+          item.kind === 'episode' && item.seriesKey && !known.has(item.seriesKey) ? [item.seriesKey] : [],
+        ),
+      ),
+    ];
+    if (missing.length === 0) return items;
+    const series: RawNewItem[] = [];
+    const batchSize = 50;
+    for (let index = 0; index < missing.length; index += batchSize) {
+      const ids = missing.slice(index, index + batchSize);
+      const params = new URLSearchParams({
+        Ids: ids.join(','),
+        Recursive: 'true',
+        IncludeItemTypes: 'Series',
+        Fields: 'Overview,ProductionYear,ProviderIds',
+        Limit: String(ids.length),
+      });
+      const page = await this.itemPage(`/Items?${params.toString()}`);
+      series.push(...page.items.flatMap(mapNewItem).filter((item) => item.kind === 'series'));
+    }
+    return [...items, ...series];
   }
 
   private headers(): Record<string, string> {
@@ -129,16 +177,20 @@ function mapNewItem(raw: Record<string, unknown>): RawNewItem[] {
   const seriesTitle = asString(raw.SeriesName);
   const seriesId = asString(raw.SeriesId) ?? (kind === 'series' ? asString(raw.Id) : undefined);
   const tmdbId = positiveId(asRecord(raw.ProviderIds)?.Tmdb);
-  const year = yearOf(raw.ProductionYear);
+  const year = kind === 'episode' ? undefined : yearOf(raw.ProductionYear);
+  const season = kind === 'episode' ? seasonOf(raw.ParentIndexNumber) : undefined;
+  const id = asString(raw.Id);
   const overview = asString(raw.Overview);
   const createdAt = asString(raw.DateCreated);
   return [
     {
       kind,
       title,
+      ...(id ? { id } : {}),
       ...(seriesTitle ? { seriesTitle } : {}),
       ...(seriesId ? { seriesKey: seriesId } : {}),
       ...(year ? { year } : {}),
+      ...(season !== undefined ? { season } : {}),
       ...(overview ? { overview } : {}),
       ...(createdAt ? { createdAt } : {}),
       ...(tmdbId ? { tmdbId } : {}),
@@ -167,6 +219,12 @@ function yearOf(value: unknown): number | undefined {
   const year = asNumber(value);
   if (year === undefined || !Number.isInteger(year) || year < 1000 || year > 2999) return undefined;
   return year;
+}
+
+function seasonOf(value: unknown): number | undefined {
+  const season = asNumber(value);
+  if (season === undefined || !Number.isInteger(season) || season < 0 || season > 200) return undefined;
+  return season;
 }
 
 export function jellyfinConfigured(env: { JELLYFIN_URL?: string; JELLYFIN_API_KEY?: string }): env is {

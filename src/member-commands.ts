@@ -24,7 +24,7 @@ import { JellyfinClient, jellyfinConfigured } from './jellyfin';
 import { filterUpcoming, mediaUsernames } from './library';
 import { collectLinks } from './links';
 import { collectNew } from './new-media';
-import { newEmbed, resultViews } from './present';
+import { renderNew, resultViews } from './present';
 import { posterUrl } from './seerr';
 import { buildIssue, chooseReportTarget, parseProblem, problemLabel, type ReportCandidate } from './report';
 import { showSearch } from './request-flow';
@@ -229,15 +229,19 @@ async function recent(interaction: ChatInputCommandInteraction, ctx: AppContext)
   const days = interaction.options.getInteger('days') ?? 7;
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    const items = await collectNew(ctx.env, ctx.seerr, days);
-    if (items.length === 0) {
+    const report = await collectNew(ctx.env, ctx.seerr, days);
+    if (report.entries.length === 0) {
       await interaction.editReply(`Nothing new in the last ${days} days.`);
       return;
     }
-    await interaction.editReply({
-      content: jellyfinConfigured(ctx.env) ? `Added in the last ${days} days.` : `Added in the last ${days} days, from Seerr.`,
-      embeds: items.slice(0, 8).map(newEmbed),
-    });
+    const lead = jellyfinConfigured(ctx.env)
+      ? `Added in the last ${days} days.`
+      : `Added in the last ${days} days, from Seerr.`;
+    const [first, ...overflow] = renderNew(lead, report);
+    if (first) await interaction.editReply(first.embeds.length > 0 ? first : { content: first.content });
+    for (const message of overflow) {
+      await interaction.followUp({ content: message.content, flags: MessageFlags.Ephemeral });
+    }
   } catch (error) {
     await interaction.editReply(failureText(error, 'Could not load recent media.'));
   }

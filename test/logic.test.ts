@@ -9,13 +9,16 @@ import {
   mapUserRequest,
   requestMatches,
 } from '../src/check-format';
-import { formatMonitor, parseKumaWebhook, parseStatusPage } from '../src/kuma';
+import type { Env } from '../src/env';
 import { mapJellyfinNewItem } from '../src/jellyfin';
-import { classifyActivity, filterUpcoming, groupNewItems, mediaUsernames, newItemDetail } from '../src/library';
+import { formatMonitor, parseKumaWebhook, parseStatusPage } from '../src/kuma';
+import { classifyActivity, filterUpcoming, groupNewItems, mediaUsernames, newItemDetail, newTotals } from '../src/library';
 import { collectLinks, parseExtraLinks } from '../src/links';
+import { collectNew } from '../src/new-media';
+import { newEmbed, renderNew } from '../src/present';
 import { buildIssue, chooseReportTarget, parseProblem } from '../src/report';
 import { isScheduleDue, parseCron } from '../src/schedule';
-import { posterUrl } from '../src/seerr';
+import { SeerrClient, posterUrl } from '../src/seerr';
 
 describe('posterUrl', () => {
   it('builds a w342 TMDB url and keeps the w300 default', () => {
@@ -183,6 +186,76 @@ describe('new items', () => {
         { title: 'Slow Horses', detail: '1 new episode', tmdbId: undefined, year: undefined },
       ],
     );
+    assert.deepEqual(newTotals(grouped), { movies: 1, shows: 2, episodes: 3 });
+  });
+
+  it('uses the series year, counts distinct episodes, and keeps the season range', () => {
+    const grouped = groupNewItems([
+      {
+        kind: 'episode',
+        id: 'a',
+        title: 'One',
+        seriesTitle: 'Monster (2022)',
+        seriesKey: 'mon',
+        year: 2026,
+        season: 1,
+        createdAt: '2026-11-18T00:00:00.000Z',
+      },
+      {
+        kind: 'episode',
+        id: 'b',
+        title: 'Two',
+        seriesTitle: 'Monster (2022)',
+        seriesKey: 'mon',
+        year: 2026,
+        season: 2,
+        createdAt: '2026-11-19T00:00:00.000Z',
+      },
+      {
+        kind: 'episode',
+        id: 'b',
+        title: 'Two again',
+        seriesTitle: 'Monster (2022)',
+        seriesKey: 'mon',
+        year: 2026,
+        season: 3,
+        createdAt: '2026-11-19T01:00:00.000Z',
+      },
+      { kind: 'series', title: 'Monster (2022)', seriesKey: 'mon', year: 2022, tmdbId: 111 },
+      {
+        kind: 'episode',
+        id: 'c',
+        title: 'Ep',
+        seriesTitle: 'Black Clover',
+        seriesKey: 'bc',
+        year: 2021,
+        season: 1,
+        createdAt: '2026-11-20T00:00:00.000Z',
+      },
+      {
+        kind: 'episode',
+        id: 'd',
+        title: 'Ep',
+        seriesTitle: 'Black Clover',
+        seriesKey: 'bc',
+        year: 2021,
+        season: 4,
+        createdAt: '2026-11-20T00:00:00.000Z',
+      },
+      { kind: 'series', title: 'Black Clover', seriesKey: 'bc', year: 2017, tmdbId: 73223 },
+    ]);
+    const monster = grouped.find((item) => item.title === 'Monster (2022)');
+    const clover = grouped.find((item) => item.title === 'Black Clover');
+    assert.equal(monster?.year, 2022);
+    assert.equal(monster?.tmdbId, 111);
+    assert.equal(monster?.episodeCount, 2);
+    assert.equal(newItemDetail(monster!), 'S1-S2 · 2 new episodes');
+    assert.equal(newEmbed(monster!).data.title, 'Monster (2022)');
+    assert.equal(clover?.year, 2017);
+    assert.equal(clover?.episodeCount, 2);
+    assert.equal(newItemDetail(clover!), 'S1-S4 · 2 new episodes');
+    assert.equal(newEmbed(clover!).data.title, 'Black Clover (2017)');
+    assert.deepEqual(newTotals(grouped), { movies: 0, shows: 2, episodes: 4 });
   });
 
   it('groups a Jellyfin series with its episodes by the series id', () => {
@@ -194,21 +267,154 @@ describe('new items', () => {
       DateCreated: '2026-11-01T00:00:00.000Z',
     });
     const episode = mapJellyfinNewItem({
+      Id: 'ep1',
       Name: 'Pilot',
       Type: 'Episode',
       SeriesId: 'abc',
       SeriesName: 'The Bear',
+      ProductionYear: 2026,
       DateCreated: '2026-11-14T00:00:00.000Z',
     });
     assert.equal(series?.seriesKey, 'abc');
+    assert.equal(series?.year, 2022);
     assert.equal(episode?.seriesKey, 'abc');
+    assert.equal(episode?.year, undefined);
+    assert.equal(episode?.id, 'ep1');
     const grouped = groupNewItems([series!, episode!]);
     assert.equal(grouped.length, 1);
     assert.equal(grouped[0]?.title, 'The Bear');
     assert.equal(grouped[0]?.episodeCount, 1);
     assert.equal(newItemDetail(grouped[0]!), '1 new episode');
   });
+
+  it('pages past 100 episodes so movies are not crowded out', async () => {
+    const episodes = Array.from({ length: 100 }, (_, index) => ({
+      Id: `bc-${index}`,
+      Name: `Episode ${index}`,
+      Type: 'Episode',
+      SeriesId: 'bc',
+      SeriesName: 'Black Clover',
+      ProductionYear: 2021,
+      ParentIndexNumber: index < 50 ? 1 : 5,
+      DateCreated: '2026-11-20T00:00:00.000Z',
+    }));
+    const monster = [1, 2].map((index) => ({
+      Id: `mon-${index}`,
+      Name: `Part ${index}`,
+      Type: 'Episode',
+      SeriesId: 'mon',
+      SeriesName: 'Monster (2022)',
+      ProductionYear: 2026,
+      ParentIndexNumber: 1,
+      DateCreated: '2026-11-18T00:00:00.000Z',
+    }));
+    const movies = Array.from({ length: 10 }, (_, index) => ({
+      Id: `mov-${index}`,
+      Name: `Movie ${index}`,
+      Type: 'Movie',
+      ProductionYear: 2024,
+      DateCreated: `2026-11-${String(10 - index).padStart(2, '0')}T00:00:00.000Z`,
+      ProviderIds: { Tmdb: String(800 + index) },
+    }));
+    const library = [...episodes, ...monster, ...movies];
+    const jellyfinCalls: string[] = [];
+    const seerrCalls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      jellyfinCalls.push(url.pathname + url.search);
+      if (url.searchParams.has('Ids')) {
+        const ids = url.searchParams.get('Ids')!.split(',');
+        return json({
+          Items: ids.map((id) =>
+            id === 'bc'
+              ? { Id: 'bc', Name: 'Black Clover', Type: 'Series', ProductionYear: 2017, ProviderIds: { Tmdb: '73223' } }
+              : { Id: 'mon', Name: 'Monster (2022)', Type: 'Series', ProductionYear: 2022, ProviderIds: { Tmdb: '111' } },
+          ),
+          TotalRecordCount: ids.length,
+        });
+      }
+      const start = Number(url.searchParams.get('StartIndex') ?? '0');
+      const limit = Number(url.searchParams.get('Limit') ?? '100');
+      const items = library.slice(start, start + limit);
+      return json({ Items: items, TotalRecordCount: library.length, StartIndex: start });
+    };
+    const seerr = new SeerrClient({
+      baseUrl: 'http://seerr.test',
+      apiKey: 'key',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        seerrCalls.push(url);
+        if (url.includes('/api/v1/tv/73223')) return json({ name: 'Wrong Clover', firstAirDate: '1999-01-01', posterPath: '/bc.jpg' });
+        if (url.includes('/api/v1/tv/111')) return json({ name: 'Wrong Monster', firstAirDate: '1999-01-01', posterPath: '/mon.jpg' });
+        return json({ title: 'Wrong Movie', releaseDate: '1999-01-01', posterPath: '/movie.jpg' });
+      },
+    });
+    const env = { JELLYFIN_URL: 'http://jellyfin.test', JELLYFIN_API_KEY: 'jf' } as Env;
+    const report = await collectNew(env, seerr, 7, fetchImpl);
+    const clover = report.entries.find((item) => item.title === 'Black Clover');
+    const monsterEntry = report.entries.find((item) => item.title === 'Monster (2022)');
+    assert.deepEqual(report.totals, { movies: 10, shows: 2, episodes: 102 });
+    assert.equal(report.entries.length, 12);
+    assert.equal(clover?.year, 2017);
+    assert.equal(clover?.tmdbId, 73223);
+    assert.equal(clover?.episodeCount, 100);
+    assert.equal(clover?.posterPath, '/bc.jpg');
+    assert.equal(newItemDetail(clover!), 'S1-S5 · 100 new episodes');
+    assert.equal(monsterEntry?.year, 2022);
+    assert.equal(monsterEntry?.episodeCount, 2);
+    assert.equal(monsterEntry?.posterPath, '/mon.jpg');
+    assert.equal(newEmbed(monsterEntry!).data.title, 'Monster (2022)');
+    assert.equal(report.entries.some((item) => item.title === 'Wrong Movie' || item.title === 'Wrong Clover'), false);
+    assert.equal(seerrCalls.length, 8);
+    const startIndex = (call: string) => new URL(`http://jellyfin.test${call}`).searchParams.get('StartIndex');
+    assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '0').length, 1);
+    assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '100').length, 1);
+    assert.equal(jellyfinCalls.some((call) => call.includes('Ids=')), true);
+    const rendered = renderNew('New this week', report);
+    assert.equal(rendered[0]?.embeds.length, 8);
+    assert.match(rendered[0]?.content ?? '', /10 movies · 2 shows · 102 episodes/);
+    assert.match(rendered[0]?.content ?? '', /\+4 more: Movie 6, Movie 7, Movie 8, Movie 9/);
+  });
+
+  it('names items past the embed cap instead of dropping them', () => {
+    const entries = Array.from({ length: 10 }, (_, index) => ({
+      kind: 'movie' as const,
+      title: `Movie ${index}`,
+      episodeCount: 0,
+    }));
+    const rendered = renderNew('New this week', {
+      entries,
+      totals: { movies: 10, shows: 0, episodes: 0 },
+    });
+    assert.equal(rendered.length, 1);
+    assert.equal(rendered[0]?.embeds.length, 8);
+    assert.match(rendered[0]?.content ?? '', /New this week\n10 movies · 0 shows · 0 episodes\n\+2 more: Movie 8, Movie 9/);
+  });
+
+  it('splits overflow titles across messages instead of clipping the list', () => {
+    const overflow = Array.from({ length: 50 }, (_, index) => `Overflow ${String(index).padStart(2, '0')} ${'x'.repeat(40)}`);
+    const entries = [
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: 'movie' as const, title: `Shown ${index}`, episodeCount: 0 })),
+      ...overflow.map((title) => ({ kind: 'movie' as const, title, episodeCount: 0 })),
+      { kind: 'movie' as const, title: 'Z'.repeat(2500), episodeCount: 0 },
+      { kind: 'movie' as const, title: 'After huge', episodeCount: 0 },
+    ];
+    const posts = renderNew('New this week', {
+      entries,
+      totals: { movies: entries.length, shows: 0, episodes: 0 },
+    });
+    const text = posts.map((post) => post.content).join('\n');
+    assert.ok(posts.length > 1);
+    assert.equal(posts[0]?.embeds.length, 8);
+    for (const post of posts) assert.ok(post.content.length <= 2000, String(post.content.length));
+    for (const title of overflow) assert.ok(text.includes(title), title);
+    assert.ok(text.includes('After huge'));
+  });
 });
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+}
 
 describe('upcoming', () => {
   it('keeps episodes whose show matches a requested tmdb or tvdb id', () => {
