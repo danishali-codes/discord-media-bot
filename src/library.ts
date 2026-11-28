@@ -21,11 +21,13 @@ export type GroupedNew = {
   episodeCount: number;
   seasonMin?: number;
   seasonMax?: number;
+  /** Jellyfin item id for a movie, or the series id for a show. */
+  jellyfinId?: string;
 };
 
 export type NewTotals = { movies: number; shows: number; episodes: number };
 
-/** Discord allows 10 embeds per message. Remaining titles go in the message text. */
+/** Poster lookups for the first rows. The digest still lists every title. */
 export const NEW_EMBED_CAP = 8;
 
 export type UpcomingEpisode = {
@@ -59,6 +61,7 @@ export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
         createdAt: item.createdAt,
         tmdbId: item.tmdbId,
         episodeCount: 0,
+        ...(item.id ? { jellyfinId: item.id } : {}),
       });
       continue;
     }
@@ -85,6 +88,7 @@ export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
       current.tmdbId = current.tmdbId ?? item.tmdbId;
     }
 
+    if (item.seriesKey) current.jellyfinId = item.seriesKey;
     if (isNewer(item.createdAt, current.createdAt)) current.createdAt = item.createdAt;
     shows.set(key, current);
   }
