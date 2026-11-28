@@ -14,10 +14,10 @@ import { mapJellyfinNewItem } from '../src/jellyfin';
 import { formatMonitor, parseKumaWebhook, parseStatusPage } from '../src/kuma';
 import { classifyActivity, filterUpcoming, groupNewItems, mediaUsernames, newItemDetail, newTotals } from '../src/library';
 import { collectLinks, parseExtraLinks } from '../src/links';
-import { collectNew } from '../src/new-media';
+import { addedSince, collectNew } from '../src/new-media';
 import { newEmbed, renderNew } from '../src/present';
 import { buildIssue, chooseReportTarget, parseProblem } from '../src/report';
-import { isScheduleDue, parseCron } from '../src/schedule';
+import { DEFAULT_INACTIVE_CRON, DEFAULT_WEEKLY_CRON, DUBAI, isScheduleDue, parseCron, repeatsWeeklyWindow, zonedClock } from '../src/schedule';
 import { SeerrClient, posterUrl } from '../src/seerr';
 
 describe('posterUrl', () => {
@@ -454,6 +454,48 @@ describe('schedule', () => {
     assert.equal(isScheduleDue(parseCron('0 20 * * 0')!, sundayDubai, 'Asia/Dubai', first.key).due, false);
     assert.equal(isScheduleDue(parseCron('0 20 * * 0')!, new Date('2026-11-15T16:01:00.000Z'), 'Asia/Dubai', undefined).due, false);
     assert.equal(isScheduleDue(parseCron('0 20 * * 1')!, sundayDubai, 'Asia/Dubai', undefined).due, false);
+  });
+
+  it('defaults the weekly post to Monday 10:00 Dubai and inactivity to Sunday 20:00', () => {
+    assert.equal(DEFAULT_WEEKLY_CRON, '0 10 * * 1');
+    assert.equal(DEFAULT_INACTIVE_CRON, '0 20 * * 0');
+    const mondayDubai = new Date('2026-11-16T06:00:00.000Z');
+    const clock = zonedClock(mondayDubai, DUBAI);
+    assert.equal(clock.weekday, 1);
+    assert.equal(clock.hour, 10);
+    assert.equal(clock.minute, 0);
+    const first = isScheduleDue(parseCron(DEFAULT_WEEKLY_CRON)!, mondayDubai, DUBAI, undefined);
+    assert.equal(first.due, true);
+    assert.equal(first.key, '2026-11-16T10:00');
+    assert.equal(isScheduleDue(parseCron(DEFAULT_WEEKLY_CRON)!, mondayDubai, DUBAI, first.key).due, false);
+    const sundayDubai = new Date('2026-11-15T16:00:00.000Z');
+    assert.equal(isScheduleDue(parseCron(DEFAULT_INACTIVE_CRON)!, sundayDubai, DUBAI, undefined).due, true);
+    assert.equal(isScheduleDue(parseCron(DEFAULT_WEEKLY_CRON)!, sundayDubai, DUBAI, undefined).due, false);
+    assert.equal(isScheduleDue(parseCron(DEFAULT_INACTIVE_CRON)!, mondayDubai, DUBAI, undefined).due, false);
+  });
+
+  it('does not post Monday 10:00 the morning after a Sunday 20:00 stamp', () => {
+    const sundayDubai = new Date('2026-11-15T16:00:00.000Z');
+    const mondayDubai = new Date('2026-11-16T06:00:00.000Z');
+    const followingMonday = new Date('2026-11-23T06:00:00.000Z');
+    const sunday = isScheduleDue(parseCron(DEFAULT_INACTIVE_CRON)!, sundayDubai, DUBAI, undefined);
+    const monday = isScheduleDue(parseCron(DEFAULT_WEEKLY_CRON)!, mondayDubai, DUBAI, sunday.key);
+    assert.equal(monday.due, true);
+    assert.equal(repeatsWeeklyWindow(sunday.key, monday.key), true);
+    const later = isScheduleDue(parseCron(DEFAULT_WEEKLY_CRON)!, followingMonday, DUBAI, monday.key);
+    assert.equal(later.due, true);
+    assert.equal(repeatsWeeklyWindow(monday.key, later.key), false);
+    assert.equal(repeatsWeeklyWindow(sunday.key, later.key), false);
+    assert.equal(repeatsWeeklyWindow(undefined, monday.key), false);
+  });
+});
+
+describe('new this week window', () => {
+  it('ends at Monday 10:00 Dubai and starts 7 days earlier', () => {
+    const monday10 = new Date('2026-11-16T06:00:00.000Z');
+    const since = addedSince(monday10, 7);
+    assert.equal(since.toISOString(), '2026-11-09T06:00:00.000Z');
+    assert.equal(monday10.getTime() - since.getTime(), 7 * 24 * 60 * 60 * 1000);
   });
 });
 
