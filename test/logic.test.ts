@@ -257,6 +257,50 @@ describe('new items', () => {
     assert.deepEqual(newTotals(grouped), { movies: 0, shows: 2, episodes: 4 });
   });
 
+  it('counts a duplicated movie or episode once and skips a series with no new episodes', () => {
+    const grouped = groupNewItems([
+      { kind: 'movie', id: 'cas-hd', title: 'Casablanca', tmdbId: 289, createdAt: '2026-11-27T00:00:00.000Z' },
+      { kind: 'movie', id: 'cas-4k', title: 'Casablanca', tmdbId: 289, createdAt: '2026-11-28T00:00:00.000Z' },
+      { kind: 'movie', id: 'old-copy', title: 'Same', tvdbId: 9, createdAt: '2026-11-20T00:00:00.000Z' },
+      { kind: 'movie', id: 'new-copy', title: 'Same', tvdbId: 9, createdAt: '2026-11-21T00:00:00.000Z' },
+      { kind: 'series', title: "Grey's Anatomy", seriesKey: 'grey', tmdbId: 1416, createdAt: '2026-11-28T00:00:00.000Z' },
+      {
+        kind: 'episode',
+        id: 'e1',
+        title: 'A',
+        seriesTitle: 'Black Clover',
+        seriesKey: 'bc1',
+        season: 5,
+        episode: 1,
+        tvdbId: 10,
+        createdAt: '2026-11-28T00:00:00.000Z',
+      },
+      {
+        kind: 'episode',
+        id: 'e2',
+        title: 'A again',
+        seriesTitle: 'Black Clover',
+        seriesKey: 'bc2',
+        season: 5,
+        episode: 1,
+        tvdbId: 10,
+        createdAt: '2026-11-28T02:00:00.000Z',
+      },
+      { kind: 'series', title: 'Black Clover', seriesKey: 'bc1', tmdbId: 73223, tvdbId: 334270, year: 2017 },
+      { kind: 'series', title: 'Black Clover', seriesKey: 'bc2', tmdbId: 73223, tvdbId: 334270, year: 2017 },
+    ]);
+    assert.equal(grouped.filter((item) => item.kind === 'movie').length, 2);
+    assert.equal(grouped.find((item) => item.title === 'Casablanca')?.jellyfinId, 'cas-4k');
+    assert.equal(grouped.find((item) => item.title === 'Same')?.jellyfinId, 'new-copy');
+    assert.equal(grouped.find((item) => item.title === "Grey's Anatomy"), undefined);
+    const clover = grouped.find((item) => item.title === 'Black Clover');
+    assert.equal(clover?.episodeCount, 1);
+    assert.equal(clover?.seasonMin, 5);
+    assert.equal(clover?.seasonMax, 5);
+    assert.equal(clover?.jellyfinId, 'bc2');
+    assert.deepEqual(newTotals(grouped), { movies: 2, shows: 1, episodes: 1 });
+  });
+
   it('groups a Jellyfin series with its episodes by the series id', () => {
     const series = mapJellyfinNewItem({
       Id: 'abc',
@@ -285,6 +329,25 @@ describe('new items', () => {
     assert.equal(grouped[0]?.episodeCount, 1);
     assert.equal(grouped[0]?.jellyfinId, 'abc');
     assert.equal(newItemDetail(grouped[0]!), '1 new episode');
+    assert.equal(
+      mapJellyfinNewItem({ Name: 'Gap', Type: 'Episode', LocationType: 'Virtual', SeriesName: 'Show' }),
+      undefined,
+    );
+    const indexed = mapJellyfinNewItem({
+      Id: 'ep',
+      Name: 'Pilot',
+      Type: 'Episode',
+      SeriesId: 's',
+      SeriesName: 'Show',
+      ParentIndexNumber: 0,
+      IndexNumber: 3,
+      ProviderIds: { Tvdb: '42', Tmdb: '7' },
+      DateCreated: '2026-11-28T00:00:00.000Z',
+    });
+    assert.equal(indexed?.season, 0);
+    assert.equal(indexed?.episode, 3);
+    assert.equal(indexed?.tvdbId, 42);
+    assert.equal(indexed?.tmdbId, 7);
   });
 
   it('pages past 100 episodes so movies are not crowded out', async () => {
@@ -296,7 +359,7 @@ describe('new items', () => {
       SeriesName: 'Black Clover',
       ProductionYear: 2021,
       ParentIndexNumber: index < 50 ? 1 : 5,
-      DateCreated: '2026-11-20T00:00:00.000Z',
+      DateCreated: daysAgo(1),
     }));
     const monster = [1, 2].map((index) => ({
       Id: `mon-${index}`,
@@ -306,14 +369,14 @@ describe('new items', () => {
       SeriesName: 'Monster (2022)',
       ProductionYear: 2026,
       ParentIndexNumber: 1,
-      DateCreated: '2026-11-18T00:00:00.000Z',
+      DateCreated: daysAgo(2),
     }));
     const movies = Array.from({ length: 10 }, (_, index) => ({
       Id: `mov-${index}`,
       Name: `Movie ${index}`,
       Type: 'Movie',
       ProductionYear: 2024,
-      DateCreated: `2026-11-${String(10 - index).padStart(2, '0')}T00:00:00.000Z`,
+      DateCreated: daysAgo(3),
       ProviderIds: { Tmdb: String(800 + index) },
     }));
     const library = [...episodes, ...monster, ...movies];
@@ -366,7 +429,7 @@ describe('new items', () => {
     assert.equal(report.entries.find((item) => item.title === 'Movie 0')?.jellyfinId, 'mov-0');
     assert.equal(clover?.jellyfinId, 'bc');
     assert.equal(report.entries.some((item) => item.title === 'Wrong Movie' || item.title === 'Wrong Clover'), false);
-    assert.equal(seerrCalls.length, 8);
+    assert.equal(seerrCalls.length, 12);
     const startIndex = (call: string) => new URL(`http://jellyfin.test${call}`).searchParams.get('StartIndex');
     assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '0').length, 1);
     assert.equal(jellyfinCalls.filter((call) => startIndex(call) === '100').length, 1);
@@ -378,11 +441,179 @@ describe('new items', () => {
       until: new Date('2026-11-24T06:00:00.000Z'),
       jellyfin: true,
     });
+    assert.equal(rendered.length, 1);
     const blob = JSON.stringify(rendered.map((message) => message.toJSON()));
     assert.match(blob, /10 movies, 2 shows, 102 episodes/);
     for (const entry of report.entries) assert.ok(blob.includes(entry.title), entry.title);
   });
+
+  it('does not count a rescanned library, virtual episodes, or the same title in two libraries', async () => {
+    const library = [
+      ...[0, 1].map((copy) => ({
+        Id: copy === 0 ? 'cas-hd' : 'cas-4k',
+        Name: 'Casablanca',
+        Type: 'Movie',
+        ProductionYear: 1942,
+        DateCreated: daysAgo(copy === 0 ? 1 : 0.5),
+        ProviderIds: { Tmdb: '289' },
+      })),
+      ...Array.from({ length: 15 }, (_, index) => ({
+        Id: `fresh-${index}`,
+        Name: `Fresh ${index}`,
+        Type: 'Movie',
+        ProductionYear: 2026,
+        DateCreated: daysAgo(1 + index / 100),
+        ProviderIds: { Tmdb: String(5000 + index) },
+      })),
+      {
+        Id: 'lawrence',
+        Name: 'Lawrence of Arabia',
+        Type: 'Movie',
+        ProductionYear: 1962,
+        DateCreated: daysAgo(400),
+        ProviderIds: { Tmdb: '947' },
+      },
+      ...Array.from({ length: 250 }, (_, index) => ({
+        Id: `old-${index}`,
+        Name: `Classic ${index}`,
+        Type: 'Movie',
+        ProductionYear: 1950,
+        DateCreated: daysAgo(30 + index),
+        ProviderIds: { Tmdb: String(9000 + index) },
+      })),
+      ...[1, 2].map((episode) => ({
+        Id: `bc-${episode}`,
+        Name: `Clover ${episode}`,
+        Type: 'Episode',
+        SeriesId: 'bc',
+        SeriesName: 'Black Clover',
+        ParentIndexNumber: 5,
+        IndexNumber: episode,
+        DateCreated: daysAgo(1),
+        ProviderIds: { Tvdb: String(7000 + episode) },
+      })),
+      {
+        Id: 'bc-4k-1',
+        Name: 'Clover 1',
+        Type: 'Episode',
+        SeriesId: 'bc4k',
+        SeriesName: 'Black Clover',
+        ParentIndexNumber: 5,
+        IndexNumber: 1,
+        DateCreated: daysAgo(0.4),
+        ProviderIds: { Tvdb: '7001' },
+      },
+      ...Array.from({ length: 200 }, (_, index) => ({
+        Id: `bc-old-${index}`,
+        Name: `Old Clover ${index}`,
+        Type: 'Episode',
+        SeriesId: 'bc',
+        SeriesName: 'Black Clover',
+        ParentIndexNumber: index < 100 ? 0 : 2,
+        IndexNumber: (index % 100) + 1,
+        DateCreated: daysAgo(800),
+        ProviderIds: { Tvdb: String(8000 + index) },
+      })),
+      {
+        Id: 'bc-virtual',
+        Name: 'Missing special',
+        Type: 'Episode',
+        SeriesId: 'bc',
+        SeriesName: 'Black Clover',
+        ParentIndexNumber: 0,
+        IndexNumber: 1,
+        LocationType: 'Virtual',
+        DateCreated: daysAgo(0.2),
+        ProviderIds: { Tvdb: '7999' },
+      },
+      {
+        Id: 'simp-1',
+        Name: 'Treehouse',
+        Type: 'Episode',
+        SeriesId: 'simp',
+        SeriesName: 'The Simpsons',
+        ParentIndexNumber: 36,
+        IndexNumber: 6,
+        DateCreated: daysAgo(2),
+        ProviderIds: { Tvdb: '111' },
+      },
+      ...Array.from({ length: 30 }, (_, index) => ({
+        Id: `grey-${index}`,
+        Name: `Grey ${index}`,
+        Type: 'Episode',
+        SeriesId: 'grey',
+        SeriesName: "Grey's Anatomy",
+        ParentIndexNumber: 1,
+        IndexNumber: index + 1,
+        DateCreated: daysAgo(900),
+      })),
+      {
+        Id: 'onepiece',
+        Name: 'One Piece',
+        Type: 'Series',
+        DateCreated: daysAgo(0.1),
+        ProviderIds: { Tmdb: '37854', Tvdb: '81797' },
+      },
+    ];
+    const seriesRows: Record<string, Record<string, unknown>> = {
+      bc: { Id: 'bc', Name: 'Black Clover', Type: 'Series', ProductionYear: 2017, ProviderIds: { Tmdb: '73223', Tvdb: '334270' } },
+      bc4k: { Id: 'bc4k', Name: 'Black Clover', Type: 'Series', ProductionYear: 2017, ProviderIds: { Tmdb: '73223', Tvdb: '334270' } },
+      simp: { Id: 'simp', Name: 'The Simpsons', Type: 'Series', ProductionYear: 1989, ProviderIds: { Tmdb: '456', Tvdb: '71663' } },
+      grey: { Id: 'grey', Name: "Grey's Anatomy", Type: 'Series', ProductionYear: 2005, ProviderIds: { Tmdb: '1416' } },
+      onepiece: { Id: 'onepiece', Name: 'One Piece', Type: 'Series', ProductionYear: 1999, ProviderIds: { Tmdb: '37854' } },
+    };
+    const jellyfinCalls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      jellyfinCalls.push(url.pathname + url.search);
+      if (url.searchParams.has('Ids')) {
+        const ids = url.searchParams.get('Ids')!.split(',');
+        const items = ids.flatMap((id) => (seriesRows[id] ? [seriesRows[id]] : []));
+        return json({ Items: items, TotalRecordCount: items.length });
+      }
+      const types = new Set((url.searchParams.get('IncludeItemTypes') ?? '').split(',').filter(Boolean));
+      const filtered = library.filter((item) => types.size === 0 || types.has(item.Type));
+      const sorted = [...filtered].sort((left, right) => String(right.DateCreated).localeCompare(String(left.DateCreated)));
+      const start = Number(url.searchParams.get('StartIndex') ?? '0');
+      const limit = Number(url.searchParams.get('Limit') ?? '100');
+      return json({
+        Items: sorted.slice(start, start + limit),
+        TotalRecordCount: sorted.length,
+        StartIndex: start,
+      });
+    };
+    const seerr = new SeerrClient({
+      baseUrl: 'http://seerr.test',
+      apiKey: 'key',
+      fetchImpl: async () => json({ title: 'Poster only', releaseDate: '2026-01-01', posterPath: '/p.jpg' }),
+    });
+    const env = { JELLYFIN_URL: 'http://jellyfin.test', JELLYFIN_API_KEY: 'jf' } as Env;
+    const report = await collectNew(env, seerr, 7, fetchImpl);
+    const itemCalls = jellyfinCalls.filter((call) => !call.includes('Ids='));
+    assert.equal(itemCalls.length, 1);
+    assert.match(itemCalls[0] ?? '', /IncludeItemTypes=Movie%2CEpisode/);
+    assert.match(itemCalls[0] ?? '', /ExcludeLocationTypes=Virtual/);
+    assert.match(itemCalls[0] ?? '', /IsMissing=false/);
+    assert.match(itemCalls[0] ?? '', /SortBy=DateCreated/);
+    assert.doesNotMatch(itemCalls[0] ?? '', /MinDateCreated/);
+    assert.deepEqual(report.totals, { movies: 16, shows: 2, episodes: 3 });
+    assert.equal(report.entries.filter((item) => item.title === 'Casablanca').length, 1);
+    assert.equal(report.entries.find((item) => item.title === 'Casablanca')?.jellyfinId, 'cas-4k');
+    assert.equal(report.entries.some((item) => item.title === 'Lawrence of Arabia' || item.title.startsWith('Classic')), false);
+    assert.equal(report.entries.some((item) => item.title === "Grey's Anatomy" || item.title === 'One Piece'), false);
+    const clover = report.entries.find((item) => item.title === 'Black Clover');
+    assert.equal(clover?.episodeCount, 2);
+    assert.equal(clover?.seasonMin, 5);
+    assert.equal(clover?.seasonMax, 5);
+    const idCall = jellyfinCalls.find((call) => call.includes('Ids=')) ?? '';
+    assert.equal(idCall.includes('grey'), false);
+    assert.equal(idCall.includes('onepiece'), false);
+  });
 });
+
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });

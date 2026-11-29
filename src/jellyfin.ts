@@ -35,22 +35,39 @@ export class JellyfinClient {
     const pageSize = 100;
     // shortcut: stop at 5000 items so a server that ignores StartIndex cannot loop forever
     const maxItems = 5000;
+    const sinceMs = since.getTime();
     const mapped: RawNewItem[] = [];
     let start = 0;
     while (mapped.length < maxItems) {
+      // Jellyfin's /Items API has no MinDateCreated; an unknown param is ignored and the
+      // whole library comes back. Sort newest first and stop at the window instead.
+      // shortcut: DateCreated can still move after a rescan or file replace. Sonarr/Radarr
+      // import history is not wired up, so a rewritten date still looks newly added.
       const params = new URLSearchParams({
         Recursive: 'true',
         SortBy: 'DateCreated',
         SortOrder: 'Descending',
-        IncludeItemTypes: 'Movie,Series,Episode',
-        MinDateCreated: since.toISOString(),
+        IncludeItemTypes: 'Movie,Episode',
+        ExcludeLocationTypes: 'Virtual',
+        IsMissing: 'false',
         Fields: 'Overview,ProductionYear,DateCreated,ProviderIds,SeriesName,SeriesId,ParentIndexNumber',
         Limit: String(pageSize),
         StartIndex: String(start),
       });
       const page = await this.itemPage(`/Items?${params.toString()}`);
-      mapped.push(...page.items.flatMap(mapNewItem));
-      if (page.items.length < pageSize) break;
+      let passedWindow = false;
+      for (const raw of page.items) {
+        const item = mapNewItem(raw)[0];
+        if (!item || item.kind === 'series') continue;
+        const created = createdMs(item.createdAt);
+        if (created === undefined) continue;
+        if (created < sinceMs) {
+          passedWindow = true;
+          break;
+        }
+        mapped.push(item);
+      }
+      if (passedWindow || page.items.length < pageSize) break;
       start += page.items.length;
       if (page.total !== undefined && start >= page.total) break;
     }
@@ -172,13 +189,17 @@ export function mapJellyfinNewItem(raw: Record<string, unknown>): RawNewItem | u
 function mapNewItem(raw: Record<string, unknown>): RawNewItem[] {
   const type = asString(raw.Type);
   const title = asString(raw.Name);
+  if (asString(raw.LocationType) === 'Virtual') return [];
   if (!title || (type !== 'Movie' && type !== 'Series' && type !== 'Episode')) return [];
   const kind = type === 'Movie' ? 'movie' : type === 'Series' ? 'series' : 'episode';
   const seriesTitle = asString(raw.SeriesName);
   const seriesId = asString(raw.SeriesId) ?? (kind === 'series' ? asString(raw.Id) : undefined);
-  const tmdbId = positiveId(asRecord(raw.ProviderIds)?.Tmdb);
+  const providers = asRecord(raw.ProviderIds);
+  const tmdbId = positiveId(providers?.Tmdb);
+  const tvdbId = positiveId(providers?.Tvdb);
   const year = kind === 'episode' ? undefined : yearOf(raw.ProductionYear);
   const season = kind === 'episode' ? seasonOf(raw.ParentIndexNumber) : undefined;
+  const episode = kind === 'episode' ? episodeOf(raw.IndexNumber) : undefined;
   const id = asString(raw.Id);
   const overview = asString(raw.Overview);
   const createdAt = asString(raw.DateCreated);
@@ -191,11 +212,19 @@ function mapNewItem(raw: Record<string, unknown>): RawNewItem[] {
       ...(seriesId ? { seriesKey: seriesId } : {}),
       ...(year ? { year } : {}),
       ...(season !== undefined ? { season } : {}),
+      ...(episode !== undefined ? { episode } : {}),
       ...(overview ? { overview } : {}),
       ...(createdAt ? { createdAt } : {}),
       ...(tmdbId ? { tmdbId } : {}),
+      ...(tvdbId ? { tvdbId } : {}),
     },
   ];
+}
+
+function createdMs(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? undefined : time;
 }
 
 function mapPick(raw: Record<string, unknown>): JellyfinItem | undefined {
@@ -225,6 +254,12 @@ function seasonOf(value: unknown): number | undefined {
   const season = asNumber(value);
   if (season === undefined || !Number.isInteger(season) || season < 0 || season > 200) return undefined;
   return season;
+}
+
+function episodeOf(value: unknown): number | undefined {
+  const episode = asNumber(value);
+  if (episode === undefined || !Number.isInteger(episode) || episode < 0 || episode > 100000) return undefined;
+  return episode;
 }
 
 export function jellyfinConfigured(env: { JELLYFIN_URL?: string; JELLYFIN_API_KEY?: string }): env is {

@@ -13,7 +13,6 @@ import {
   type ChatInputCommandInteraction,
   type Interaction,
   type ModalSubmitInteraction,
-  type InteractionReplyOptions,
   type StringSelectMenuInteraction,
 } from 'discord.js';
 import { accountGate, adminCommandChannelOk, canManage, channelPlace, dm, failureText } from './access';
@@ -235,7 +234,7 @@ async function recent(interaction: ChatInputCommandInteraction, ctx: AppContext)
     const until = new Date();
     const since = addedSince(until, days);
     const report = await collectNew(ctx.env, ctx.seerr, days);
-    const [first, ...overflow] = renderNewDigest({
+    const [message] = renderNewDigest({
       entries: report.entries,
       totals: report.totals,
       since,
@@ -243,21 +242,13 @@ async function recent(interaction: ChatInputCommandInteraction, ctx: AppContext)
       jellyfin: jellyfinConfigured(ctx.env),
       jellyfinPublicUrl: ctx.env.JELLYFIN_PUBLIC_URL,
     });
-    if (!first) throw new Error('New digest produced no message');
+    if (!message) throw new Error('New digest produced no message');
     await interaction.editReply({
-      components: [first],
+      components: [message],
       flags: MessageFlags.IsComponentsV2,
       withComponents: true,
       allowedMentions: { parse: [] },
     });
-    for (const message of overflow) {
-      await interaction.followUp({
-        components: [message],
-        flags: MessageFlags.Ephemeral | MessageFlags.IsComponentsV2,
-        allowedMentions: { parse: [] },
-        withComponents: true,
-      } as InteractionReplyOptions);
-    }
   } catch (error) {
     const message = failureText(error, 'Could not load recent media.');
     if (interaction.replied) {

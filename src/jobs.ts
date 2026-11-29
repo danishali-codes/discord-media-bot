@@ -72,7 +72,7 @@ async function postNewThisWeek(ctx: AppContext): Promise<void> {
   const until = new Date();
   const since = addedSince(until, 7);
   const report = await collectNew(ctx.env, ctx.seerr, 7);
-  const messages = renderNewDigest({
+  const [message] = renderNewDigest({
     entries: report.entries,
     totals: report.totals,
     since,
@@ -80,13 +80,12 @@ async function postNewThisWeek(ctx: AppContext): Promise<void> {
     jellyfin: jellyfinConfigured(ctx.env),
     jellyfinPublicUrl: ctx.env.JELLYFIN_PUBLIC_URL,
   });
-  for (const message of messages) {
-    await channel.send({
-      components: [message],
-      flags: MessageFlags.IsComponentsV2,
-      allowedMentions: { parse: [] },
-    });
-  }
+  if (!message) return;
+  await channel.send({
+    components: [message],
+    flags: MessageFlags.IsComponentsV2,
+    allowedMentions: { parse: [] },
+  });
 }
 
 async function postInactive(ctx: AppContext): Promise<void> {

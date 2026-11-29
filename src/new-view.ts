@@ -6,7 +6,7 @@ import {
   ThumbnailBuilder,
 } from 'discord.js';
 import { clip } from './http';
-import type { GroupedNew, NewTotals } from './library';
+import { NEW_LIST_CAP, type GroupedNew, type NewTotals } from './library';
 import { DUBAI } from './schedule';
 import { posterUrl } from './seerr';
 
@@ -32,91 +32,129 @@ type Piece =
 
 export function renderNewDigest(input: NewDigestInput): ContainerBuilder[] {
   const header = digestHeader(input);
-  if (input.entries.length === 0) return [containerOf([{ kind: 'text', content: header }])];
+  const movies = newest(input.entries.filter((entry) => entry.kind === 'movie'));
+  const shows = newest(input.entries.filter((entry) => entry.kind === 'show'));
+  const shownMovies = movies.slice(0, NEW_LIST_CAP);
+  const shownShows = shows.slice(0, NEW_LIST_CAP);
+  if (shownMovies.length === 0 && shownShows.length === 0) return [containerOf([text(header)])];
 
-  const movies = input.entries.filter((entry) => entry.kind === 'movie');
-  const shows = input.entries.filter((entry) => entry.kind === 'show');
-  const { movieTake, showTake } = pickCounts(movies, shows, header, input.jellyfinPublicUrl);
-  let pieces: Piece[] = [{ kind: 'text', content: header }];
-  pieces.push(...sectionPieces('Movies', movies.slice(0, movieTake), input.jellyfinPublicUrl));
-  pieces.push(...sectionPieces('Shows', shows.slice(0, showTake), input.jellyfinPublicUrl));
-
-  let pending = [...movies.slice(movieTake), ...shows.slice(showTake)].map(listTitle);
-  let announce = true;
-  const packed = takeLine(pending, MAX_TEXT - textLength(pieces), announce, false);
-  if (packed.text && fits([...pieces, ...(pieces.length > 1 ? [separator()] : []), text(packed.text)])) {
-    if (pieces.length > 1) pieces.push(separator());
-    pieces.push(text(packed.text));
-    pending = packed.left;
-    announce = false;
-  }
-
-  const messages = [containerOf(pieces)];
-  while (pending.length > 0) {
-    let next = takeLine(pending, MAX_TEXT, announce, false);
-    if (!next.text) next = takeLine(pending, MAX_TEXT, announce, true);
-    if (!next.text || next.left.length >= pending.length) {
-      throw new Error(`Could not place ${pending.length} titles in the digest`);
-    }
-    messages.push(containerOf([text(next.text)]));
-    pending = next.left;
-    announce = false;
-  }
-  return messages;
-}
-
-function pickCounts(
-  movies: NewDigestEntry[],
-  shows: NewDigestEntry[],
-  header: string,
-  publicUrl?: string,
-): { movieTake: number; showTake: number } {
-  let movieTake = 0;
-  let showTake = 0;
-  const fitsTake = (movieCount: number, showCount: number) => {
-    const more = movieCount < movies.length || showCount < shows.length;
-    const pieces: Piece[] = [text(header)];
-    pieces.push(...sectionPieces('Movies', movies.slice(0, movieCount), publicUrl));
-    pieces.push(...sectionPieces('Shows', shows.slice(0, showCount), publicUrl));
-    if (more) {
-      if (movieCount + showCount > 0) pieces.push(separator());
-      pieces.push(text('+'));
-    }
-    return fits(pieces);
+  let movieTake = shownMovies.length;
+  let showTake = shownShows.length;
+  let posterSlots = movieTake + showTake;
+  let linkSlots = movieTake + showTake;
+  let clipAt: number | undefined;
+  const build = () => {
+    const listedMovies = movies.slice(0, movieTake);
+    const listedShows = shows.slice(0, showTake);
+    const listed = listedMovies.length + listedShows.length;
+    return layout(
+      header,
+      listedMovies,
+      listedShows,
+      moreLine(movies.length - movieTake, shows.length - showTake),
+      input.jellyfinPublicUrl,
+      Math.min(posterSlots, listed),
+      Math.min(linkSlots, listed),
+      clipAt,
+    );
   };
 
-  while (movieTake < movies.length || showTake < shows.length) {
-    const order = movieTake <= showTake ? (['movie', 'show'] as const) : (['show', 'movie'] as const);
-    let grew = false;
-    for (const side of order) {
-      const nextMovies = side === 'movie' ? movieTake + 1 : movieTake;
-      const nextShows = side === 'show' ? showTake + 1 : showTake;
-      const available = side === 'movie' ? movieTake < movies.length : showTake < shows.length;
-      if (available && fitsTake(nextMovies, nextShows)) {
-        movieTake = nextMovies;
-        showTake = nextShows;
-        grew = true;
-        break;
-      }
-    }
-    if (!grew) break;
+  let pieces = build();
+  while (!fits(pieces) && posterSlots > 0) {
+    posterSlots -= 1;
+    pieces = build();
   }
-  return { movieTake, showTake };
+  if (!fits(pieces)) {
+    clipAt = 120;
+    posterSlots = 0;
+    pieces = build();
+  }
+  if (!fits(pieces)) {
+    clipAt = 60;
+    pieces = build();
+  }
+  while (!fits(pieces) && linkSlots > 0) {
+    linkSlots -= 1;
+    pieces = build();
+  }
+  while (!fits(pieces) && (movieTake > 0 || showTake > 0)) {
+    const movieOlder =
+      showTake === 0 ||
+      (movieTake > 0 && createdMs(movies[movieTake - 1]?.createdAt) <= createdMs(shows[showTake - 1]?.createdAt));
+    if (movieOlder) movieTake -= 1;
+    else showTake -= 1;
+    linkSlots = 0;
+    posterSlots = 0;
+    pieces = build();
+  }
+  return [containerOf(pieces)];
 }
 
-function sectionPieces(label: string, entries: NewDigestEntry[], publicUrl?: string): Piece[] {
+function layout(
+  header: string,
+  movies: NewDigestEntry[],
+  shows: NewDigestEntry[],
+  more: string | undefined,
+  publicUrl: string | undefined,
+  posterSlots: number,
+  linkSlots: number,
+  clipAt?: number,
+): Piece[] {
+  const posters = posterSet(movies, shows, posterSlots);
+  const links = linkSet(movies, shows, publicUrl ? linkSlots : 0);
+  const pieces: Piece[] = [text(header)];
+  pieces.push(...sectionPieces('Movies', movies, posters, links, publicUrl, clipAt));
+  pieces.push(...sectionPieces('Shows', shows, posters, links, publicUrl, clipAt));
+  if (more) {
+    if (pieces.length > 1) pieces.push(separator());
+    pieces.push(text(more));
+  }
+  return pieces;
+}
+
+function posterSet(movies: NewDigestEntry[], shows: NewDigestEntry[], slots: number): Set<NewDigestEntry> {
+  if (slots <= 0) return new Set();
+  const ranked = newest([...movies, ...shows].filter((entry) => entry.posterPath));
+  return new Set(ranked.slice(0, slots));
+}
+
+function linkSet(movies: NewDigestEntry[], shows: NewDigestEntry[], slots: number): Set<NewDigestEntry> {
+  if (slots <= 0) return new Set();
+  const ranked = newest([...movies, ...shows].filter((entry) => entry.jellyfinId));
+  return new Set(ranked.slice(0, slots));
+}
+
+function newest(entries: NewDigestEntry[]): NewDigestEntry[] {
+  return [...entries].sort((left, right) => createdMs(right.createdAt) - createdMs(left.createdAt));
+}
+
+function sectionPieces(
+  label: string,
+  entries: NewDigestEntry[],
+  posters: Set<NewDigestEntry>,
+  links: Set<NewDigestEntry>,
+  publicUrl?: string,
+  clipAt?: number,
+): Piece[] {
   if (entries.length === 0) return [];
-  return [separator(), text(`**${label}**`), ...entries.map((entry) => itemPiece(entry, publicUrl))];
+  return [separator(), text(`**${label}**`), ...entries.map((entry) => itemPiece(entry, posters, links, publicUrl, clipAt))];
 }
 
-function itemPiece(entry: NewDigestEntry, publicUrl?: string): Piece {
-  const thumbnail = posterUrl(entry.posterPath, 'w342');
-  const content = itemText(entry, jellyfinItemUrl(publicUrl, entry.jellyfinId));
+function itemPiece(
+  entry: NewDigestEntry,
+  posters: Set<NewDigestEntry>,
+  links: Set<NewDigestEntry>,
+  publicUrl?: string,
+  clipAt?: number,
+): Piece {
+  const thumbnail = posters.has(entry) ? posterUrl(entry.posterPath, 'w342') : undefined;
+  const url = links.has(entry) ? jellyfinItemUrl(publicUrl, entry.jellyfinId) : undefined;
+  const content = itemText(entry, url, clipAt);
   return thumbnail ? { kind: 'item', content, thumbnail } : { kind: 'item', content };
 }
 
-function itemText(entry: NewDigestEntry, url?: string): string {
-  const title = linkedTitle(displayTitle(entry), url);
+function itemText(entry: NewDigestEntry, url?: string, clipAt?: number): string {
+  const title = linkedTitle(displayTitle(entry, clipAt), url);
   if (entry.kind === 'movie') return title;
   return `${title}\n${showMeta(entry)}`;
 }
@@ -146,12 +184,9 @@ function formatDay(date: Date): string {
   return new Intl.DateTimeFormat('en-GB', { timeZone: DUBAI, day: 'numeric', month: 'short' }).format(date);
 }
 
-function displayTitle(entry: NewDigestEntry): string {
-  return titleWithYear(entry.title, entry.year).trim() || 'Untitled';
-}
-
-function listTitle(entry: NewDigestEntry): string {
-  return displayTitle(entry).replace(/\s+/g, ' ');
+function displayTitle(entry: NewDigestEntry, clipAt?: number): string {
+  const titled = titleWithYear(entry.title, entry.year).trim() || 'Untitled';
+  return clipAt ? clip(titled, clipAt) : titled;
 }
 
 function titleWithYear(title: string, year?: number): string {
@@ -169,6 +204,13 @@ function linkedTitle(title: string, url?: string): string {
 function jellyfinItemUrl(base: string | undefined, id: string | undefined): string | undefined {
   if (!base || !id) return undefined;
   return `${base.replace(/\/+$/, '')}/web/index.html#!/details?id=${encodeURIComponent(id)}`;
+}
+
+function moreLine(movies: number, shows: number): string | undefined {
+  const parts: string[] = [];
+  if (movies > 0) parts.push(`+${movies} more ${movies === 1 ? 'movie' : 'movies'}`);
+  if (shows > 0) parts.push(`+${shows} more ${shows === 1 ? 'show' : 'shows'}`);
+  return parts.length > 0 ? parts.join(' / ') : undefined;
 }
 
 function plural(count: number, word: string): string {
@@ -200,39 +242,10 @@ function textLength(pieces: Piece[]): number {
   return pieces.reduce((sum, piece) => sum + (piece.kind === 'separator' ? 0 : piece.content.length), 0);
 }
 
-function takeLine(
-  titles: string[],
-  budget: number,
-  announce: boolean,
-  allowClip: boolean,
-): { text?: string; left: string[] } {
-  if (titles.length === 0 || budget < 1) return { left: titles };
-  const prefix = announce ? `+${titles.length} more: ` : '';
-  if (prefix.length >= budget) return { left: titles };
-  const packed = fitTitles(titles, budget - prefix.length, allowClip);
-  if (packed.taken.length === 0) return { left: titles };
-  return { text: prefix + packed.taken.join(', '), left: packed.left };
-}
-
-function fitTitles(titles: string[], budget: number, allowClip: boolean): { taken: string[]; left: string[] } {
-  if (budget < 1) return { taken: [], left: titles };
-  const taken: string[] = [];
-  let used = 0;
-  for (let index = 0; index < titles.length; index += 1) {
-    const title = titles[index] ?? '';
-    const gap = taken.length > 0 ? 2 : 0;
-    if (used + gap + title.length <= budget) {
-      taken.push(title);
-      used += gap + title.length;
-      continue;
-    }
-    if (taken.length === 0 && allowClip) {
-      // shortcut: a title longer than one text display is clipped; Discord rejects text over 4000
-      return { taken: [clip(title, budget)], left: titles.slice(index + 1) };
-    }
-    return { taken, left: titles.slice(index) };
-  }
-  return { taken, left: [] };
+function createdMs(iso?: string): number {
+  if (!iso) return 0;
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? 0 : time;
 }
 
 function containerOf(pieces: Piece[]): ContainerBuilder {
