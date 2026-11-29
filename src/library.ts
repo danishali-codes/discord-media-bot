@@ -8,7 +8,10 @@ export type RawNewItem = {
   overview?: string;
   createdAt?: string;
   tmdbId?: number;
+  /** Series TVDB id on a series row, or the episode TVDB id on an episode. */
+  tvdbId?: number;
   season?: number;
+  episode?: number;
 };
 
 export type GroupedNew = {
@@ -27,8 +30,15 @@ export type GroupedNew = {
 
 export type NewTotals = { movies: number; shows: number; episodes: number };
 
-/** Poster lookups for the first rows. The digest still lists every title. */
-export const NEW_EMBED_CAP = 8;
+/** How many movies and how many shows the digest lists. The header still uses the full totals. */
+export const NEW_LIST_CAP = 10;
+
+export function topNewEntries<T extends { kind: 'movie' | 'show' }>(groups: T[]): T[] {
+  return [
+    ...groups.filter((group) => group.kind === 'movie').slice(0, NEW_LIST_CAP),
+    ...groups.filter((group) => group.kind === 'show').slice(0, NEW_LIST_CAP),
+  ];
+}
 
 export type UpcomingEpisode = {
   show: string;
@@ -43,57 +53,62 @@ export type UpcomingEpisode = {
 export type ActivityHit = { matched: boolean; at?: Date };
 
 export function groupNewItems(items: RawNewItem[]): GroupedNew[] {
-  const shows = new Map<string, GroupedNew>();
-  const seriesSeen = new Set<string>();
-  const episodeIds = new Map<string, Set<string>>();
-  const movies: GroupedNew[] = [];
-  const movieIds = new Set<string>();
-
+  const seriesByKey = new Map<string, RawNewItem>();
   for (const item of items) {
-    if (item.kind === 'movie') {
-      if (item.id && movieIds.has(item.id)) continue;
-      if (item.id) movieIds.add(item.id);
-      movies.push({
-        kind: 'movie',
-        title: item.title,
-        year: item.year,
-        overview: item.overview,
-        createdAt: item.createdAt,
-        tmdbId: item.tmdbId,
-        episodeCount: 0,
-        ...(item.id ? { jellyfinId: item.id } : {}),
-      });
-      continue;
-    }
+    if (item.kind === 'series' && item.seriesKey) seriesByKey.set(item.seriesKey, item);
+  }
 
-    const key = item.seriesKey || normalize(item.seriesTitle || item.title);
+  const movies = new Map<string, GroupedNew>();
+  for (const item of items) {
+    if (item.kind !== 'movie') continue;
+    const key = movieKey(item);
     if (!key) continue;
+    const group = toMovie(item);
+    const previous = movies.get(key);
+    if (!previous || isNewer(group.createdAt, previous.createdAt)) movies.set(key, group);
+  }
+
+  const shows = new Map<string, GroupedNew>();
+  const seenEpisodes = new Map<string, Set<string>>();
+  for (const item of items) {
+    if (item.kind !== 'episode') continue;
+    const series = item.seriesKey ? seriesByKey.get(item.seriesKey) : undefined;
+    const key = showKey(item, series);
+    if (!key) continue;
+    const keys = episodeKeys(item);
+    const seen = seenEpisodes.get(key) ?? new Set<string>();
+    const duplicate = keys.some((episodeKey) => seen.has(episodeKey));
+    for (const episodeKey of keys) seen.add(episodeKey);
+    seenEpisodes.set(key, seen);
+
     const current = shows.get(key) ?? {
       kind: 'show' as const,
-      title: item.seriesTitle || item.title,
+      title: series?.title || item.seriesTitle || item.title,
       episodeCount: 0,
     };
+    if (series?.title) current.title = series.title;
+    else if (item.seriesTitle) current.title = item.seriesTitle;
+    if (series?.year !== undefined) current.year = series.year;
+    if (series?.tmdbId !== undefined) current.tmdbId = series.tmdbId;
+    else if (current.tmdbId === undefined && item.tmdbId !== undefined) current.tmdbId = item.tmdbId;
+    if (series?.overview) current.overview = series.overview;
+    else current.overview = current.overview ?? item.overview;
 
-    if (item.kind === 'series') {
-      seriesSeen.add(key);
-      if (item.title) current.title = item.title;
-      if (item.year !== undefined) current.year = item.year;
-      if (item.tmdbId !== undefined) current.tmdbId = item.tmdbId;
-      if (item.overview) current.overview = item.overview;
-    } else if (countEpisode(key, item, current, episodeIds)) {
-      if (!seriesSeen.has(key)) {
-        if (item.seriesTitle) current.title = item.seriesTitle;
-        current.overview = current.overview ?? item.overview;
+    const first = current.episodeCount === 0;
+    const newer = first || isNewer(item.createdAt, current.createdAt);
+    if (newer && item.createdAt) current.createdAt = item.createdAt;
+    if (item.seriesKey && (first || newer)) current.jellyfinId = item.seriesKey;
+    if (!duplicate) {
+      current.episodeCount += 1;
+      if (item.season !== undefined) {
+        current.seasonMin = current.seasonMin === undefined ? item.season : Math.min(current.seasonMin, item.season);
+        current.seasonMax = current.seasonMax === undefined ? item.season : Math.max(current.seasonMax, item.season);
       }
-      current.tmdbId = current.tmdbId ?? item.tmdbId;
     }
-
-    if (item.seriesKey) current.jellyfinId = item.seriesKey;
-    if (isNewer(item.createdAt, current.createdAt)) current.createdAt = item.createdAt;
     shows.set(key, current);
   }
 
-  return [...movies, ...shows.values()].sort((left, right) => timeOf(right.createdAt) - timeOf(left.createdAt));
+  return [...movies.values(), ...shows.values()].sort((left, right) => timeOf(right.createdAt) - timeOf(left.createdAt));
 }
 
 export function newTotals(groups: GroupedNew[]): NewTotals {
@@ -156,24 +171,44 @@ export function classifyActivity(
   return age >= days * 24 * 60 * 60 * 1000 ? 'inactive' : 'active';
 }
 
-function countEpisode(
-  key: string,
-  item: RawNewItem,
-  current: GroupedNew,
-  episodeIds: Map<string, Set<string>>,
-): boolean {
-  if (item.id) {
-    const seen = episodeIds.get(key) ?? new Set<string>();
-    if (seen.has(item.id)) return false;
-    seen.add(item.id);
-    episodeIds.set(key, seen);
-  }
-  current.episodeCount += 1;
-  if (item.season !== undefined) {
-    current.seasonMin = current.seasonMin === undefined ? item.season : Math.min(current.seasonMin, item.season);
-    current.seasonMax = current.seasonMax === undefined ? item.season : Math.max(current.seasonMax, item.season);
-  }
-  return true;
+function toMovie(item: RawNewItem): GroupedNew {
+  return {
+    kind: 'movie',
+    title: item.title,
+    year: item.year,
+    overview: item.overview,
+    createdAt: item.createdAt,
+    tmdbId: item.tmdbId,
+    episodeCount: 0,
+    ...(item.id ? { jellyfinId: item.id } : {}),
+  };
+}
+
+/** Same TMDB or TVDB id in two libraries is one movie. */
+function movieKey(item: RawNewItem): string {
+  if (item.tmdbId) return `tmdb:${item.tmdbId}`;
+  if (item.tvdbId) return `tvdb:${item.tvdbId}`;
+  if (item.id) return `id:${item.id}`;
+  const title = normalize(item.title);
+  return title ? `title:${title}` : '';
+}
+
+function showKey(item: RawNewItem, series: RawNewItem | undefined): string {
+  if (series?.tmdbId) return `tmdb:${series.tmdbId}`;
+  if (series?.tvdbId) return `tvdb:${series.tvdbId}`;
+  if (item.seriesKey) return `series:${item.seriesKey}`;
+  if (item.tmdbId) return `tmdb:${item.tmdbId}`;
+  const title = normalize(item.seriesTitle || item.title);
+  return title ? `title:${title}` : '';
+}
+
+function episodeKeys(item: RawNewItem): string[] {
+  const keys: string[] = [];
+  if (item.tvdbId) keys.push(`tvdb:${item.tvdbId}`);
+  if (item.season !== undefined && item.episode !== undefined) keys.push(`se:${item.season}:${item.episode}`);
+  if (item.id) keys.push(`id:${item.id}`);
+  if (keys.length === 0) keys.push(`title:${normalize(item.title)}`);
+  return keys;
 }
 
 function seasonLabel(min?: number, max?: number): string | undefined {

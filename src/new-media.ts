@@ -1,6 +1,6 @@
 import type { Env } from './env';
 import { JellyfinClient, jellyfinConfigured } from './jellyfin';
-import { NEW_EMBED_CAP, groupNewItems, newTotals, type GroupedNew, type NewTotals } from './library';
+import { groupNewItems, newTotals, topNewEntries, type GroupedNew, type NewTotals } from './library';
 import type { SeerrClient } from './seerr';
 
 export type NewEntry = GroupedNew & { posterPath?: string };
@@ -44,13 +44,24 @@ export async function collectNew(
       },
     ];
   });
+  grouped.sort((left, right) => createdMs(right.createdAt) - createdMs(left.createdAt));
   return { totals: newTotals(grouped), entries: await attachPosters(seerr, grouped, 'details') };
 }
 
+function createdMs(iso?: string): number {
+  if (!iso) return 0;
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? 0 : time;
+}
+
 async function attachPosters(seerr: SeerrClient, groups: GroupedNew[], mode: 'poster' | 'details'): Promise<NewEntry[]> {
-  const limit = mode === 'poster' ? NEW_EMBED_CAP : groups.length;
+  const wanted = new Set<GroupedNew>(topNewEntries(groups));
   const head: NewEntry[] = [];
-  for (const group of groups.slice(0, limit)) {
+  for (const group of groups) {
+    if (!wanted.has(group)) {
+      head.push(group);
+      continue;
+    }
     if (!group.tmdbId) {
       head.push(group);
       continue;
@@ -72,5 +83,5 @@ async function attachPosters(seerr: SeerrClient, groups: GroupedNew[], mode: 'po
       head.push(group);
     }
   }
-  return [...head, ...groups.slice(limit)];
+  return head;
 }
