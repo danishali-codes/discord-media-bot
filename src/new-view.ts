@@ -36,17 +36,57 @@ export function renderNewDigest(input: NewDigestInput): ContainerBuilder[] {
   const shows = newest(input.entries.filter((entry) => entry.kind === 'show'));
   const shownMovies = movies.slice(0, NEW_LIST_CAP);
   const shownShows = shows.slice(0, NEW_LIST_CAP);
-  const more = moreLine(movies.length - shownMovies.length, shows.length - shownShows.length);
   if (shownMovies.length === 0 && shownShows.length === 0) return [containerOf([text(header)])];
 
-  let posterSlots = shownMovies.length + shownShows.length;
-  let pieces = layout(header, shownMovies, shownShows, more, input.jellyfinPublicUrl, posterSlots);
+  let movieTake = shownMovies.length;
+  let showTake = shownShows.length;
+  let posterSlots = movieTake + showTake;
+  let linkSlots = movieTake + showTake;
+  let clipAt: number | undefined;
+  const build = () => {
+    const listedMovies = movies.slice(0, movieTake);
+    const listedShows = shows.slice(0, showTake);
+    const listed = listedMovies.length + listedShows.length;
+    return layout(
+      header,
+      listedMovies,
+      listedShows,
+      moreLine(movies.length - movieTake, shows.length - showTake),
+      input.jellyfinPublicUrl,
+      Math.min(posterSlots, listed),
+      Math.min(linkSlots, listed),
+      clipAt,
+    );
+  };
+
+  let pieces = build();
   while (!fits(pieces) && posterSlots > 0) {
     posterSlots -= 1;
-    pieces = layout(header, shownMovies, shownShows, more, input.jellyfinPublicUrl, posterSlots);
+    pieces = build();
   }
-  if (!fits(pieces)) pieces = layout(header, shownMovies, shownShows, more, input.jellyfinPublicUrl, 0, 120);
-  if (!fits(pieces)) pieces = layout(header, shownMovies, shownShows, more, input.jellyfinPublicUrl, 0, 60);
+  if (!fits(pieces)) {
+    clipAt = 120;
+    posterSlots = 0;
+    pieces = build();
+  }
+  if (!fits(pieces)) {
+    clipAt = 60;
+    pieces = build();
+  }
+  while (!fits(pieces) && linkSlots > 0) {
+    linkSlots -= 1;
+    pieces = build();
+  }
+  while (!fits(pieces) && (movieTake > 0 || showTake > 0)) {
+    const movieOlder =
+      showTake === 0 ||
+      (movieTake > 0 && createdMs(movies[movieTake - 1]?.createdAt) <= createdMs(shows[showTake - 1]?.createdAt));
+    if (movieOlder) movieTake -= 1;
+    else showTake -= 1;
+    linkSlots = 0;
+    posterSlots = 0;
+    pieces = build();
+  }
   return [containerOf(pieces)];
 }
 
@@ -57,12 +97,14 @@ function layout(
   more: string | undefined,
   publicUrl: string | undefined,
   posterSlots: number,
+  linkSlots: number,
   clipAt?: number,
 ): Piece[] {
   const posters = posterSet(movies, shows, posterSlots);
+  const links = linkSet(movies, shows, publicUrl ? linkSlots : 0);
   const pieces: Piece[] = [text(header)];
-  pieces.push(...sectionPieces('Movies', movies, posters, publicUrl, clipAt));
-  pieces.push(...sectionPieces('Shows', shows, posters, publicUrl, clipAt));
+  pieces.push(...sectionPieces('Movies', movies, posters, links, publicUrl, clipAt));
+  pieces.push(...sectionPieces('Shows', shows, posters, links, publicUrl, clipAt));
   if (more) {
     if (pieces.length > 1) pieces.push(separator());
     pieces.push(text(more));
@@ -72,9 +114,13 @@ function layout(
 
 function posterSet(movies: NewDigestEntry[], shows: NewDigestEntry[], slots: number): Set<NewDigestEntry> {
   if (slots <= 0) return new Set();
-  const ranked = [...movies, ...shows]
-    .filter((entry) => entry.posterPath)
-    .sort((left, right) => createdMs(right.createdAt) - createdMs(left.createdAt));
+  const ranked = newest([...movies, ...shows].filter((entry) => entry.posterPath));
+  return new Set(ranked.slice(0, slots));
+}
+
+function linkSet(movies: NewDigestEntry[], shows: NewDigestEntry[], slots: number): Set<NewDigestEntry> {
+  if (slots <= 0) return new Set();
+  const ranked = newest([...movies, ...shows].filter((entry) => entry.jellyfinId));
   return new Set(ranked.slice(0, slots));
 }
 
@@ -86,21 +132,24 @@ function sectionPieces(
   label: string,
   entries: NewDigestEntry[],
   posters: Set<NewDigestEntry>,
+  links: Set<NewDigestEntry>,
   publicUrl?: string,
   clipAt?: number,
 ): Piece[] {
   if (entries.length === 0) return [];
-  return [separator(), text(`**${label}**`), ...entries.map((entry) => itemPiece(entry, posters, publicUrl, clipAt))];
+  return [separator(), text(`**${label}**`), ...entries.map((entry) => itemPiece(entry, posters, links, publicUrl, clipAt))];
 }
 
 function itemPiece(
   entry: NewDigestEntry,
   posters: Set<NewDigestEntry>,
+  links: Set<NewDigestEntry>,
   publicUrl?: string,
   clipAt?: number,
 ): Piece {
   const thumbnail = posters.has(entry) ? posterUrl(entry.posterPath, 'w342') : undefined;
-  const content = itemText(entry, jellyfinItemUrl(publicUrl, entry.jellyfinId), clipAt);
+  const url = links.has(entry) ? jellyfinItemUrl(publicUrl, entry.jellyfinId) : undefined;
+  const content = itemText(entry, url, clipAt);
   return thumbnail ? { kind: 'item', content, thumbnail } : { kind: 'item', content };
 }
 

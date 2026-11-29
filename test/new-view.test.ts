@@ -215,4 +215,48 @@ describe('new digest view', () => {
     assert.ok(text.includes('Z'.repeat(80)));
     assert.ok(!text.includes('Z'.repeat(500)));
   });
+
+  it('stays within one message when Jellyfin links would overflow the text limit', () => {
+    const stem = 'https://media.example.com/';
+    const publicUrl = stem + 'x'.repeat(98 - stem.length);
+    assert.equal(publicUrl.length, 98);
+    const longTitle = (label: string, index: number) => `${label} ${String(index).padStart(2, '0')} ${'t'.repeat(40)}`;
+    const movies = Array.from({ length: 10 }, (_, index) =>
+      movie({
+        title: longTitle('Movie', index),
+        createdAt: new Date(Date.UTC(2026, 10, 29, 0, index)).toISOString(),
+        jellyfinId: `m${String(index).padStart(31, '0')}`,
+      }),
+    );
+    const shows = Array.from({ length: 10 }, (_, index) =>
+      show({
+        title: longTitle('Show', index),
+        createdAt: new Date(Date.UTC(2026, 10, 28, 0, index)).toISOString(),
+        jellyfinId: `s${String(index).padStart(31, '0')}`,
+        episodeCount: 4,
+        seasonMin: 1,
+        seasonMax: 2,
+      }),
+    );
+    assert.equal(movies[9]?.jellyfinId?.length, 32);
+    const messages = render({
+      entries: [...movies, ...shows],
+      totals: { movies: 10, shows: 10, episodes: 40 },
+      jellyfinPublicUrl: publicUrl,
+    });
+    assert.equal(messages.length, 1);
+    const components = componentsOf(messages[0]!);
+    assert.ok(components.length <= 40, String(components.length));
+    const messageText = components
+      .flatMap((component) => (typeof component.content === 'string' ? [component.content] : []))
+      .join('');
+    assert.ok(messageText.length <= 4000, String(messageText.length));
+    const text = textOf(messages);
+    for (const entry of [...movies, ...shows]) assert.ok(text.includes(entry.title), entry.title);
+    assert.match(text, /10 movies, 10 shows, 40 episodes/);
+    const links = text.match(/\]\(https:/g) ?? [];
+    assert.ok(links.length > 0 && links.length < 20, String(links.length));
+    assert.ok(text.includes(movies[9]!.jellyfinId!));
+    assert.ok(!text.includes(shows[0]!.jellyfinId!));
+  });
 });
